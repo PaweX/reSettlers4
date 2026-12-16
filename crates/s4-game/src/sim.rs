@@ -812,6 +812,23 @@ fn run(
             Some(Ctl::Speed(s)) => {
                 speed = s;
                 next = Instant::now();
+                // The renderer reads "paused" from the published snapshot's tick length; without
+                // a tick nothing would publish it, and P could pause but never unpause.
+                let cur = latest.load_full();
+                let ms = tick_ms(speed).unwrap_or(0);
+                if cur.tick_ms != ms {
+                    latest.store(Arc::new(Snapshot {
+                        tick: cur.tick,
+                        at: cur.at,
+                        tick_ms: ms,
+                        population: cur.population.clone(),
+                        hash: cur.hash,
+                        fog: cur.fog.clone(),
+                        markers: cur.markers.clone(),
+                        building: cur.building.clone(),
+                        ambient: cur.ambient.clone(),
+                    }));
+                }
             }
             Some(Ctl::Step(n, done)) => {
                 for _ in 0..n {
