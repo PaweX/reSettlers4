@@ -2845,6 +2845,18 @@ impl Game {
                 let paused = self.cur.tick_ms == 0;
                 self.sim.set_speed(if paused { self.speed.max(1) } else { 0 });
             }
+            // [ours] '.' and ',' step through the eye catchers: build mode for the next (previous)
+            // type, wrapping around. The same UI event as the sidebar's button, 0x1b5.
+            KeyCode::Period | KeyCode::Comma if !self.pointer.ctrl && !self.pointer.alt => {
+                let state = self.bdlg.state_of(self.build.building.is_some(), &self.pointer);
+                if input::transition(state, 0x1b5).is_some() {
+                    let step = if code == KeyCode::Period { 1 } else { -1 };
+                    let kind = s4_viewer::eyecatcher_sidebar::cycle(self.build.building, step);
+                    self.bdlg.cancel();
+                    self.bdlg.spell_mode = false;
+                    self.build.enter(kind, gpu, &self.sim);
+                }
+            }
             KeyCode::Equal => {
                 self.speed = (self.speed + 1).min(8);
                 self.sim.set_speed(self.speed);
@@ -7446,6 +7458,59 @@ mod tests {
         }
         ev(&mut g, &mut gpu, UiEvent::Command { dialog: TOGGLE.0, link: TOGGLE.1, effects: 0 });
         assert!(!gpu.ui.as_ref().unwrap().state.open.contains(&DIALOG), "closed");
+    }
+
+    /// '.' and ',' step through the eye catchers in build mode (wrapping), and the P key pauses
+    /// and unpauses (the pause once stuck: the UI read "paused" from a snapshot nothing published).
+    #[test]
+    fn eyecatcher_keys_and_the_pause_key() {
+        if !s4_formats::game_dir().join("Map").exists() {
+            return;
+        }
+        let mut gpu = Gpu::headless(1280, 1024).unwrap();
+        let args = Args { delay: 0, hash_interval: 64, no_fog: true, ..Default::default() };
+        let mut g = Game::start("Campaign/roman02", &args, 0, &mut gpu, None).unwrap();
+        g.redraw(&mut gpu, (640.0, 512.0), None);
+        let press = |g: &mut Game, gpu: &mut Gpu, k: KeyCode| {
+            g.key(gpu, k, true, false);
+            g.key(gpu, k, false, false);
+        };
+        press(&mut g, &mut gpu, KeyCode::Period);
+        assert_eq!(g.build.building, Some(0x40));
+        press(&mut g, &mut gpu, KeyCode::Period);
+        assert_eq!(g.build.building, Some(0x41));
+        press(&mut g, &mut gpu, KeyCode::Comma);
+        press(&mut g, &mut gpu, KeyCode::Comma);
+        assert_eq!(g.build.building, Some(0x4b), "back past the first wraps to the last");
+        press(&mut g, &mut gpu, KeyCode::Period);
+        assert_eq!(g.build.building, Some(0x40), "forward past the last wraps to the first");
+        // A site for the type is offered and a click places it.
+        let mut site = None;
+        for _ in 0..50 {
+            g.sim.step(1);
+            let snap = g.sim.snapshot();
+            if let Some(m) = snap.markers.as_ref().filter(|m| m.building == 0x40 && !m.sites.is_empty()) {
+                site = Some((m.sites[0].0 as usize, m.sites[0].1 as usize));
+                break;
+            }
+        }
+        let snap = g.sim.snapshot();
+        assert!(g.build.click(site.expect("sites"), &snap, &mut gpu, &g.sim).is_some());
+        assert_eq!(g.build.building, None);
+        // P pauses, P resumes.
+        // (`cur` is what the render loop refreshes every frame.)
+        g.sim.set_speed(1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        g.cur = g.sim.snapshot();
+        assert_ne!(g.cur.tick_ms, 0, "running");
+        press(&mut g, &mut gpu, KeyCode::KeyP);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        g.cur = g.sim.snapshot();
+        assert_eq!(g.cur.tick_ms, 0, "paused");
+        press(&mut g, &mut gpu, KeyCode::KeyP);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        g.cur = g.sim.snapshot();
+        assert_ne!(g.cur.tick_ms, 0, "unpaused");
     }
 
     /// The goods race D77 (s4_viewer::goods_race) in a game of type 3 on roman02 (player 1 alone

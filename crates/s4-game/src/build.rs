@@ -47,6 +47,15 @@ impl BuildMode {
         }
     }
 
+    /// Enter the mode for `building` without a page button (a key's shortcut): a mode already
+    /// running is left first, so its page button is released.
+    pub fn enter(&mut self, building: u8, gpu: &mut Gpu, sim: &SimHandle) {
+        self.cancel(gpu, sim);
+        self.building = Some(building);
+        sim.set_markers(Some((self.player, building)));
+        tracing::info!("build mode: building type {building} (key)");
+    }
+
     /// Leave the mode (right click, or after placing): markers off, the page button released.
     pub fn cancel(&mut self, gpu: &mut Gpu, sim: &SimHandle) {
         if self.building.take().is_some() {
