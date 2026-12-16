@@ -172,6 +172,12 @@ impl<Error: Send + 'static> DecodeScheduler<Error> {
 				start_index: self.decoder_current_frame_index,
 				frames: self.decoder.decode()?,
 			};
+			// set4rust: nothing decoded means the file ended before `num_frames`, which comes
+			// from its header and can be too high. Play silence up to there; asking again
+			// would loop forever, without ever seeing that the sound was stopped.
+			if decoded_chunk.frames.is_empty() {
+				return Ok(Frame::ZERO);
+			}
 			self.decoder_current_frame_index += decoded_chunk.frames.len();
 			self.decoded_chunk = Some(decoded_chunk);
 			if let Some(chunk) = &self.decoded_chunk {
