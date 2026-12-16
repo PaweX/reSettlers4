@@ -187,10 +187,9 @@ pub struct Tiling {
     /// See [`Tiling::owner_bits`].
     #[cfg_attr(feature = "serde", serde(default))]
     pub owner_map: Vec<[u8; 2]>,
-    /// .bss 0x141ecb4: nodes per owner 0..=8 — at `Init` (0x5b4a00) the nodes whose tile is land
-    /// (type bit 28) by the tile's owner; `ChangeOwner` (0x5b79a0) moves one for every owner change
-    /// it is called with, even on a blocked water node it then leaves alone. Read by the statistic
-    /// (`CTiling` vtbl+0x3c, 0x5b7d40).
+    /// .bss 0x141ecb4: nodes per owner 0..=8, water left out; moved with every node that changes
+    /// hands (not as in the release, see [`Tiling::change_owner`] and
+    /// [`Tiling::recount_owner_nodes`]). Read by the statistic (`CTiling` vtbl+0x3c, 0x5b7d40).
     #[cfg_attr(feature = "serde", serde(default))]
     pub owner_nodes: [i32; 9],
     /// 0x142ece0: the water nodes `Init` counted (the squares' normal-tiling water counts);
@@ -390,6 +389,18 @@ impl Tiling {
         self.owner_nodes.get(owner as usize).copied().unwrap_or(0)
     }
 
+    /// Counts [`Tiling::owner_nodes`] afresh: every node that is not water, by its tile's owner
+    /// (the nodes [`Tiling::land_nodes`] is the total of). The release's `Init` counts only the
+    /// nodes with type bit 28, which leaves out blocked land that can still change hands.
+    /// Returns whether a count changed.
+    pub fn recount_owner_nodes(&mut self, ground: &[u8]) -> bool {
+        let mut counts = [0; 9];
+        for (&id, _) in self.normal.iter().zip(ground).filter(|&(_, &g)| g > 8) {
+            counts[self.tiles[id as usize].owner() as usize] += 1;
+        }
+        std::mem::replace(&mut self.owner_nodes, counts) != counts
+    }
+
     /// `CTiling` vtbl+0x34 (0x5b7d20): the map's nodes less the water nodes counted at `Init`.
     pub fn land_nodes(&self) -> i32 {
         (self.normal.len() as i32).wrapping_sub(self.water_nodes)
@@ -554,12 +565,7 @@ pub fn init_with(l: InitLayers, water_flags: Option<&[u16]>) -> Tiling {
         }
     }
     borderstones(&t, grid, ground, gfx_bits);
-    for i in 0..grid.len() {
-        let tile = &t.tiles[t.normal[i] as usize];
-        if tile.ty & (1 << 28) != 0 {
-            t.owner_nodes[tile.owner() as usize] += 1;
-        }
-    }
+    t.recount_owner_nodes(ground);
     t
 }
 

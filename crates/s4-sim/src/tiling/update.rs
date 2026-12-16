@@ -937,6 +937,11 @@ impl Tiling {
         }
     }
 
+    fn move_owner_node(&mut self, from: u8, to: u8) {
+        self.owner_nodes[from as usize] -= 1;
+        self.owner_nodes[to as usize] += 1;
+    }
+
     /// `CTiling::ChangeOwner(x, y, owner)` (release 0x5b79a0, CTiling vtbl+0x1c; debug Tiling.cpp:4499).
     pub fn change_owner(&mut self, ctx: &mut Ctx, x: i32, y: i32, owner: u8) {
         if !ctx.grid.in_inner_world(x, y, 1) || owner > 8 {
@@ -949,11 +954,12 @@ impl Tiling {
         if old_owner == owner {
             return;
         }
-        // 0x5b79f7: the per-owner node counts follow every change, before the blocked check.
-        self.owner_nodes[old_owner as usize] -= 1;
-        self.owner_nodes[owner as usize] += 1;
+        // The per-owner node counts follow only nodes that do change hands. The release
+        // (0x5b79f7) counts before these two checks: every claim of a water node, which stays
+        // unowned, adds one to the claimer, and the land shares pass 100 %.
         if ctx.blocked(n) {
             if !ctx.water(n) {
+                self.move_owner_node(old_owner, owner);
                 self.normal[n] = owner as u16;
                 self.borderstones7(ctx, x, y);
                 self.fog_notes.push((x, y, owner));
@@ -963,6 +969,7 @@ impl Tiling {
         if !self.is_valid_real(old) {
             return;
         }
+        self.move_owner_node(old_owner, owner);
         let ty = tile_type(owner, ctx.ground[n], x, y);
         let mut na = self.na_init(ctx, false, x, y);
         Self::na_init_old(&mut na, old, old_owner);
@@ -1071,6 +1078,8 @@ impl Tiling {
                     while let Some((qx, qy)) = q.pop_front() {
                         let k = ctx.index(qx, qy);
                         if ctx.blocked(k) && !ctx.water(k) && self.owner_of(k) != owner {
+                            // The release does not count these.
+                            self.move_owner_node(self.owner_of(k), owner);
                             self.normal[k] = owner as u16;
                             self.fog_notes.push((qx, qy, owner));
                             for (dx, dy) in NB {
