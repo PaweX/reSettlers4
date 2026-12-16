@@ -63,6 +63,8 @@ pub(super) struct StreamManager {
 	state: State,
 	device_id: String,
 	sample_rate: u32,
+	// Only read by the device change check, which is compiled out on macOS.
+	#[cfg_attr(target_os = "macos", allow(dead_code))]
 	custom_device: bool,
 	buffer_size: BufferSize,
 }
