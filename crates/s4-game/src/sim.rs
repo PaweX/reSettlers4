@@ -242,10 +242,12 @@ fn load_world(setup: &SimSetup, path: &std::path::Path) -> anyhow::Result<(World
     let local = l.client.local.max(1);
     let race = l.world.players.get(local as usize).and_then(|p| p.as_ref()).map_or(0, |p| p.race as i32);
     let players = l.world.players.iter().skip(1).filter(|p| p.is_some()).count() as i32;
-    let script = match (&l.script, setup.run_script) {
-        (Some(s), true) => Some(ScriptRunner::restore(s, &l.host, race, players, setup.outcome.clone(), local as i32, setup.tutorial.clone())),
-        _ => None,
-    };
+    // A save without a script (a map without one, saved before such games got an engine) is
+    // restored with an empty one, so the default victory check runs.
+    let script = setup.run_script.then(|| {
+        let saved = l.script.clone().unwrap_or_default();
+        ScriptRunner::restore(&saved, &l.host, race, players, setup.outcome.clone(), local as i32, setup.tutorial.clone())
+    });
     let mut queue = CommandQueue::default();
     for c in l.commands {
         queue.push(c);
