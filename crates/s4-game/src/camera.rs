@@ -11,7 +11,7 @@
 //!   and coalesced mouse moves cannot make it jump. No cursor warping or hiding. A move of more
 //!   than [`DRAG_PX`] in x or y from the press starts the drag; a release before that is a
 //!   right click (the selection's order, as before).
-//! * **Arrows / W A S D and the border:** a velocity ramping linearly from 0 to its speed in
+//! * **Arrows and the border:** a velocity ramping linearly from 0 to its speed in
 //!   [`KEY_RAMP`] s, integrated exactly over real time; the keys at [`KEY_SPEED`] (1.5 × the
 //!   border scroll's old 72 px per 71 ms), the border at the same speed scaled by
 //!   `ScrollStepValue` / 72. Two keys move diagonally at the same speed. The border is the
@@ -68,17 +68,13 @@ pub fn wheel_units(delta120: i32) -> i32 {
     (delta120 / 120) * 5
 }
 
-/// A scroll key (arrows and W / A / S / D).
+/// A scroll key (the arrows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollKey {
     Left,
     Right,
     Up,
     Down,
-    A,
-    D,
-    W,
-    S,
 }
 
 /// The original's bounds (0x519a70) for `v`, in floats; an axis that needs nothing keeps its
@@ -139,7 +135,7 @@ pub struct Camera {
     /// The zoom the view eases to and the screen point it zooms around.
     zoom_to: f32,
     zoom_at: (f64, f64),
-    /// Held keys: bit 0 left, 1 right, 2 up, 3 down; the arrows in bits 0..4, W A S D in 4..8.
+    /// Held keys: bit 0 left, 1 right, 2 up, 3 down.
     held: u8,
     /// Seconds since scrolling (keys or border) started.
     ramp: f32,
@@ -206,7 +202,7 @@ impl Camera {
 
     /// The held keys' direction, −1 / 0 / 1 per axis (opposite keys cancel).
     fn key_dir(&self) -> (f32, f32) {
-        let h = self.held | self.held >> 4;
+        let h = self.held;
         let axis = |neg: u8, pos: u8| (h & pos != 0) as i32 as f32 - (h & neg != 0) as i32 as f32;
         (axis(1, 2), axis(4, 8))
     }
@@ -488,7 +484,7 @@ mod tests {
         assert!(((dx * dx + dy * dy).sqrt() - along((1, 0)).0).abs() < 0.01 && dy < 0.0);
         // Opposite keys cancel; releasing all stops.
         let mut c = Camera::new(mid(), false, 72);
-        c.key(ScrollKey::W, true);
+        c.key(ScrollKey::Up, true);
         c.key(ScrollKey::Down, true);
         c.update(0.5, &S);
         assert_eq!(c.view(), mid());
@@ -497,7 +493,7 @@ mod tests {
         assert_eq!(c.view(), mid());
         // A stall counts at most MAX_DT.
         let mut c = Camera::new(mid(), false, 72);
-        c.key(ScrollKey::A, true);
+        c.key(ScrollKey::Left, true);
         c.update(1.0, &S);
         let x = c.view().x;
         c.update(5.0, &S);

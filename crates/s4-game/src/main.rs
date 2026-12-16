@@ -19,8 +19,8 @@
 //! `click-node X Y` / `hover-node X Y` (a map node), `hover X Y`. Actions run when the sim has
 //! reached TICK, before a capture at the same tick.
 //!
-//! Window keys: arrows and W A S D scroll while held (camera.rs `Camera`), PageUp / numpad −
-//! zoom in, PageDown / numpad + zoom out, Home to the start, P pause, = / - game speed, G GUI on/off, F5 cloud shadows on/off, Esc the extras menu's quit tab
+//! Window keys: arrows scroll while held (camera.rs `Camera`), PageUp / numpad −
+//! zoom in, PageDown / numpad + zoom out, Home to the start, P pause, = / - game speed, Alt+1 / 2 / 3 1x / 2x / 3x speed, G GUI on/off, F5 cloud shadows on/off, Esc the extras menu's quit tab
 //! and F6 its message recipients tab (as the original; the start screens still quit on Esc). Mouse: build-page
 //! buttons enter the build mode (markers on the possible sites), left click on a marker places the
 //! building, right click leaves the mode. The cursor on the window's outermost pixel scrolls, a
@@ -312,7 +312,7 @@ fn command_log(a: &Args) -> anyhow::Result<Vec<Stamped>> {
     }
 }
 
-/// The camera key of a key (physical position: W A S D on any layout).
+/// The camera key of a key.
 fn scroll_key(code: KeyCode) -> Option<camera::ScrollKey> {
     use camera::ScrollKey as K;
     Some(match code {
@@ -320,10 +320,6 @@ fn scroll_key(code: KeyCode) -> Option<camera::ScrollKey> {
         KeyCode::ArrowRight => K::Right,
         KeyCode::ArrowUp => K::Up,
         KeyCode::ArrowDown => K::Down,
-        KeyCode::KeyA => K::A,
-        KeyCode::KeyD => K::D,
-        KeyCode::KeyW => K::W,
-        KeyCode::KeyS => K::S,
         _ => return None,
     })
 }
@@ -2697,12 +2693,11 @@ impl Game {
     /// `IngameKeybindings` 0x4890b0 for a typed character (GUI key event 0xd; Ctrl makes a
     /// control character of it, so no letter): nothing while a tutorial runs (`CGuiEventHandler
     /// +0x40`), else `SelectControl` (0x677430) of a main tab and one of its submenu's tabs:
-    /// F the settlers' tab and UI event 0x1e5 (state 0 after the tab's 0x192: 0x4ea370 → GUI
-    /// event 0x278 → `SelectControl(4, 748)`), Q / E / R / T the build tabs 536 / 538..=540 (Alt+Q
+    /// A / S / D / F the settlers' tabs 747 / 746 / 745 / 748 (F through UI event 0x1e5: state 0
+    /// after the tab's 0x192, 0x4ea370 → GUI event 0x278 → `SelectControl(4, 748)`),
+    /// Q / W / E / R / T the build tabs 536..=540 (Alt+Q
     /// (flags 0x10): the extras' quit 930), X / C / Y / Z the goods' 1067 / 1068 / 1069, M the
     /// extras' 929 with a mission goal or in game type 3 (briefing.rs).
-    /// Left out on the user's request (W / A / S / D are camera keys, camera.rs): the
-    /// release's W → 606 + 537, A → 607 + 747, S → 607 + 746, D → 607 + 745.
     fn char_key(&mut self, gpu: &mut Gpu, c: char) {
         if self.sim.tutorial.lock().unwrap_or_else(|e| e.into_inner()).active {
             return;
@@ -2710,14 +2705,18 @@ impl Game {
         let Some(ui) = gpu.ui.as_ref() else { return };
         let briefing = !ui.state.page_info.briefing.1.is_empty() || self.cur.population.economy.game_type == 3;
         let presses: &[(usize, u16)] = match c {
+            'A' | 'a' => &[(0, 607), (4, 747)],
             'C' | 'c' => &[(0, 608), (5, 1068)],
+            'D' | 'd' => &[(0, 607), (4, 745)],
             'E' | 'e' => &[(0, 606), (3, 538)],
             'F' | 'f' => &[(0, 607), (4, 748)],
             'M' | 'm' if briefing => &[(0, 611), (8, 929)],
             'Q' | 'q' if self.alt => &[(0, 611), (8, 930)],
             'Q' | 'q' => &[(0, 606), (3, 536)],
             'R' | 'r' => &[(0, 606), (3, 539)],
+            'S' | 's' => &[(0, 607), (4, 746)],
             'T' | 't' => &[(0, 606), (3, 540)],
+            'W' | 'w' => &[(0, 606), (3, 537)],
             'X' | 'x' => &[(0, 608), (5, 1067)],
             'Y' | 'y' | 'Z' | 'z' => &[(0, 608), (5, 1069)],
             _ => return,
@@ -2753,7 +2752,15 @@ impl Game {
         };
         if let Some(g) = digit {
             if down && !repeat {
-                self.group_key(gpu, g);
+                // [ours] Alt (Option) + 1 / 2 / 3: 1x / 2x / 3x speed, i.e. levels 1 / 3 / 4 (71 / 35 / 23 ms a tick).
+                let level = [1, 3, 4].get(g as usize - 1).copied();
+                let speed_key = self.alt && !self.pointer.ctrl && !self.pointer.shift && !self.network;
+                if let Some(level) = level.filter(|_| speed_key) {
+                    self.speed = level;
+                    self.sim.set_speed(level);
+                } else {
+                    self.group_key(gpu, g);
+                }
             }
             return;
         }
@@ -2794,15 +2801,9 @@ impl Game {
             KeyCode::KeyS if down && !repeat && self.pointer.ctrl => {
                 self.save_as(gpu, "QuickSave", 1);
             }
-            // The arrows and W / A / S / D scroll while held (camera.rs, not the
-            // original's 6 × `ScrollStepValue` jumps per key event). A letter with Ctrl or Alt is
-            // not a scroll key; a release always counts.
-            _ if let Some(k) = scroll_key(code) => {
-                let letter = !matches!(code, KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown);
-                if !down || !(letter && (self.pointer.ctrl || self.alt)) {
-                    self.cam.key(k, down);
-                }
-            }
+            // The arrows scroll while held (camera.rs, not the original's
+            // 6 × `ScrollStepValue` jumps per key event).
+            _ if let Some(k) = scroll_key(code) => self.cam.key(k, down),
             // 0x21 PageUp / 0x6d numpad '-': 0x519870(5); 0x22 PageDown / 0x6b numpad '+':
             // 0x5198e0(5) (each key event).
             KeyCode::PageUp | KeyCode::NumpadSubtract if down => zoom_camera(&mut self.cam, gpu, 5, None, size),
@@ -5241,9 +5242,9 @@ mod tests {
         let _ = std::fs::write(out.join("drag_trace.txt"), trace);
     }
 
-    /// Camera keys through the window path: a held arrow or W / A / S / D moves the view each
-    /// frame by `KEY_SPEED` times the frame's real time (screen px), a release stops it, a letter
-    /// with Ctrl does not scroll, and nothing moves while the chat input has the keyboard.
+    /// Camera keys through the window path: a held arrow moves the view each
+    /// frame by `KEY_SPEED` times the frame's real time (screen px), a release stops it, W / A / S / D
+    /// do not scroll, and nothing moves while the chat input has the keyboard.
     #[test]
     fn camera_keys_scroll_while_held() {
         if !s4_formats::game_dir().join("Map").exists() {
@@ -5262,7 +5263,7 @@ mod tests {
             ((g.cam.view().x - v.x) * z, (g.cam.view().y - v.y) * z)
         };
         assert_eq!(frame(&mut g, &mut gpu, 50), (0.0, 0.0));
-        for (code, dir) in [(KeyCode::ArrowRight, (1.0, 0.0)), (KeyCode::KeyA, (-1.0, 0.0)), (KeyCode::KeyS, (0.0, 1.0)), (KeyCode::ArrowUp, (0.0, -1.0))] {
+        for (code, dir) in [(KeyCode::ArrowRight, (1.0, 0.0)), (KeyCode::ArrowLeft, (-1.0, 0.0)), (KeyCode::ArrowDown, (0.0, 1.0)), (KeyCode::ArrowUp, (0.0, -1.0))] {
             g.key(&mut gpu, code, true, false);
             // Past the ramp: the full speed, frame after frame (the redraw itself adds a little time).
             frame(&mut g, &mut gpu, 200);
@@ -5276,13 +5277,12 @@ mod tests {
             g.key(&mut gpu, code, false, false);
             assert_eq!(frame(&mut g, &mut gpu, 50), (0.0, 0.0), "{code:?} released");
         }
-        // A letter with Ctrl is not a camera key (Ctrl+S is QuickSave; not pressed here, it would
-        // write the save folder).
-        g.pointer.ctrl = true;
-        g.key(&mut gpu, KeyCode::KeyW, true, false);
-        g.pointer.ctrl = false;
-        assert_eq!(frame(&mut g, &mut gpu, 50), (0.0, 0.0), "Ctrl+W");
-        g.key(&mut gpu, KeyCode::KeyW, false, false);
+        // W / A / S / D are the menus' hotkeys, not camera keys.
+        for code in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            g.key(&mut gpu, code, true, false);
+            assert_eq!(frame(&mut g, &mut gpu, 50), (0.0, 0.0), "{code:?}");
+            g.key(&mut gpu, code, false, false);
+        }
         // The chat input has the keyboard: no camera keys.
         g.key(&mut gpu, KeyCode::Enter, true, false);
         assert!(text_focus(&gpu));
@@ -7511,6 +7511,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         g.cur = g.sim.snapshot();
         assert_ne!(g.cur.tick_ms, 0, "unpaused");
+        // Alt+1 / 2 / 3: 1x / 2x / 3x.
+        for (k, ms) in [(KeyCode::Digit2, 35), (KeyCode::Digit3, 23), (KeyCode::Digit1, 71)] {
+            g.alt = true;
+            press(&mut g, &mut gpu, k);
+            g.alt = false;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(g.sim.snapshot().tick_ms, ms, "Alt+{k:?}");
+        }
     }
 
     /// The goods race D77 (s4_viewer::goods_race) in a game of type 3 on roman02 (player 1 alone
@@ -7846,14 +7854,9 @@ mod tests {
         assert!(open(&gpu, 8) && open(&gpu, 33));
         assert_eq!(greyed(&gpu, 8, 929), Some(true));
         // The letters: (character, page).
-        for (c, page) in [('f', 29), ('c', 25), ('x', 26), ('y', 27), ('Z', 27), ('q', 9), ('e', 11), ('r', 12), ('t', 13)] {
+        for (c, page) in [('a', 31), ('S', 32), ('d', 30), ('f', 29), ('c', 25), ('x', 26), ('y', 27), ('Z', 27), ('q', 9), ('w', 10), ('e', 11), ('r', 12), ('t', 13)] {
             g.char_key(&mut gpu, c);
             assert!(open(&gpu, page), "'{c}' → page {page}");
-        }
-        // W / A / S / D are the camera's (user's request): none opens the release's page 10 / 31 / 32 / 30.
-        for c in ['w', 'W', 'a', 'A', 's', 'S', 'd', 'D'] {
-            g.char_key(&mut gpu, c);
-            assert!(open(&gpu, 13) && ![10, 30, 31, 32].iter().any(|&p| open(&gpu, p)), "'{c}' opened a page");
         }
         g.alt = true;
         g.char_key(&mut gpu, 'q');
