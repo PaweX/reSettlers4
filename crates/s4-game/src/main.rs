@@ -2847,12 +2847,13 @@ impl Game {
                 self.sim.set_speed(if paused { self.speed.max(1) } else { 0 });
             }
             // [ours] '.' and ',' step through the eye catchers: build mode for the next (previous)
-            // type, wrapping around. The same UI event as the sidebar's button, 0x1b5.
+            // type, wrapping around; after the mode ended, for the last one used. The same UI
+            // event as the sidebar's button, 0x1b5.
             KeyCode::Period | KeyCode::Comma if !self.pointer.ctrl && !self.pointer.alt => {
                 let state = self.bdlg.state_of(self.build.building.is_some(), &self.pointer);
                 if input::transition(state, 0x1b5).is_some() {
                     let step = if code == KeyCode::Period { 1 } else { -1 };
-                    let kind = s4_viewer::eyecatcher_sidebar::cycle(self.build.building, step);
+                    let kind = self.build.eyecatcher_key(step);
                     self.bdlg.cancel();
                     self.bdlg.spell_mode = false;
                     self.build.enter(kind, gpu, &self.sim);
@@ -7497,6 +7498,19 @@ mod tests {
         let snap = g.sim.snapshot();
         assert!(g.build.click(site.expect("sites"), &snap, &mut gpu, &g.sim).is_some());
         assert_eq!(g.build.building, None);
+        // Either key brings back the one just placed, and the cycle goes on from there.
+        for k in [KeyCode::Period, KeyCode::Comma] {
+            press(&mut g, &mut gpu, k);
+            assert_eq!(g.build.building, Some(0x40), "{k:?} after placing");
+            g.build.cancel(&mut gpu, &g.sim);
+        }
+        press(&mut g, &mut gpu, KeyCode::Period);
+        press(&mut g, &mut gpu, KeyCode::Period);
+        assert_eq!(g.build.building, Some(0x41));
+        g.build.cancel(&mut gpu, &g.sim);
+        press(&mut g, &mut gpu, KeyCode::Comma);
+        assert_eq!(g.build.building, Some(0x41));
+        g.build.cancel(&mut gpu, &g.sim);
         // P pauses, P resumes.
         // (`cur` is what the render loop refreshes every frame.)
         g.sim.set_speed(1);
