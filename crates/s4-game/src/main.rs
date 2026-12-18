@@ -5140,8 +5140,8 @@ mod tests {
         let snap = g.sim.snapshot();
         let first = *snap.population.settlers.iter().find(|u| u.owner == local && u.flags & 0x2000 != 0 && (1..=5).contains(&(u.flags & 0xf))).unwrap();
         let node = (first.x as usize, first.y as usize);
-        // +0x4c from 0xe0000 to 0x480000 (14 to 72 px per node column; 24 is zoom 1).
-        for px in [14.0f32, 24.0, 43.0, 72.0] {
+        // +0x4c from 0xe0000 to 0x900000 (14 to 144 px per node column; 24 is zoom 1).
+        for px in [14.0f32, 24.0, 43.0, 72.0, 144.0] {
             let zoom = px / 24.0;
             let c = g.scene.node_world(node.0, node.1);
             g.cam.jump(View { x: c[0] - w as f32 / 2.0 / zoom, y: c[1] - h as f32 / 2.0 / zoom, zoom }, &screen(&gpu, g.scene.source.w));
