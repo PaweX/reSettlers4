@@ -141,6 +141,22 @@ impl Scene {
         }
     }
 
+    /// Load the HD art of this game's races, if the HD patch is installed, so that nothing is drawn
+    /// in the original art first. After [`Scene::upload`] and the game's first population; what
+    /// turns up later is still loaded as it comes into view.
+    pub fn preload_hd(&mut self, gpu: &mut Gpu) {
+        let (Some(s), Some(pop)) = (&mut self.sprites, &self.population) else { return };
+        let players = (1..pop.races.len()).filter(|&p| pop.teams[p] != 0 || pop.starts[p] != (0, 0)).map(|p| pop.races[p]);
+        let races: Vec<u8> = players
+            .chain(pop.buildings.iter().map(|b| b.race))
+            .chain(pop.settlers.iter().chain(&pop.vehicles).map(|u| u.race))
+            .collect();
+        let files = s.hd_files(&races);
+        if let Some(r) = &mut gpu.sprites {
+            r.preload_hd(&gpu.device, &gpu.queue, &files);
+        }
+    }
+
     /// World position (zoom-1 px) of a node, at its height.
     pub fn node_world(&self, x: usize, y: usize) -> [f32; 2] {
         let (w, h) = self.source.size();

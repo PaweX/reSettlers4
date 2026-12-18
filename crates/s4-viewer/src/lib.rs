@@ -18,6 +18,8 @@ pub mod group_sidebar;
 pub mod gui;
 pub mod gui_pages;
 pub mod guistate;
+pub mod hd;
+pub mod hd_gpu;
 pub mod mini_view;
 pub mod minimap;
 pub mod msg_window;

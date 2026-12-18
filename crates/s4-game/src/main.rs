@@ -6,7 +6,7 @@
 //! s4-game --map Campaign/roman02 [--speed 1] [--no-script]          window
 //!         [--windowed | --fullscreen]                               this run's window mode
 //! s4-game --headless --map M --ticks N --capture-at t1,t2 --out prefix [--commands log]
-//!         [--width 1280] [--height 1024] [--at x,y] [--gui 1] [--sound]
+//!         [--width 1280] [--height 1024] [--at x,y] [--zoom z] [--gui 1] [--sound]
 //! s4-game --determinism --map M --ticks N [--commands log]          two runs, compare hashes
 //! s4-game --list-buildings P --map M                                 building ids for command logs
 //! ```
@@ -105,6 +105,8 @@ struct Args {
     width: u32,
     height: u32,
     at: Option<(usize, usize)>,
+    /// Headless: the camera's zoom (`--zoom z`, around the same centre).
+    zoom: Option<f32>,
     gui: Option<f32>,
     no_script: bool,
     no_fog: bool,
@@ -192,6 +194,7 @@ fn parse_args() -> anyhow::Result<Args> {
             "--commands" => a.commands = Some(val()?),
             "--width" => a.width = val()?.parse()?,
             "--height" => a.height = val()?.parse()?,
+            "--zoom" => a.zoom = Some(val()?.parse()?),
             "--gui" => a.gui = Some(val()?.parse()?),
             "--no-script" => a.no_script = true,
             "--no-fog" => a.no_fog = true,
@@ -991,7 +994,12 @@ fn headless(a: &Args) -> anyhow::Result<()> {
         client::attach_gui(&mut gpu, &scene, sim.local)?;
         chat_names(&mut gpu, &sim, &resolve_map(&a.map));
     }
+    scene.preload_hd(&mut gpu);
     let mut view = view_on(&scene, a.at, (a.width, a.height), sim.local);
+    if let Some(z) = a.zoom {
+        let (w, h) = (a.width as f32, a.height as f32);
+        view = View { x: (view.x + w / 2.0 * (1.0 - 1.0 / z)).round(), y: (view.y + h / 2.0 * (1.0 - 1.0 / z)).round(), zoom: z };
+    }
     client::zoom_slider_start(&mut gpu, view);
     let mut st = settings::Settings::load();
     options::init(&mut gpu, &st);
@@ -1657,6 +1665,9 @@ fn bench(a: &Args) -> anyhow::Result<()> {
         );
         for (name, s) in sums {
             println!("  {name:<28} {:>7.3} ms per frame, {:>3} calls, longest {:>7.3} ms", ms(s.total), s.count, s.max.as_secs_f64() * 1000.0);
+        }
+        if let Some((bytes, frames)) = gpu.sprites.as_ref().and_then(|s| s.hd_memory()) {
+            println!("  HD atlas {} MB, {frames} frames", bytes >> 20);
         }
         let rgba = gpu.capture(g.cam.view())?;
         let png = out.join(format!("{stem}_{zoom}.png"));
@@ -3362,6 +3373,9 @@ impl App {
                 if let Some(s) = g.scene.sprites.as_mut() {
                     s.set_logos(&self.logos);
                 }
+                // All HD art now, so that nothing shows in the original art first. Here and not
+                // in `Game::start`, which tests call by the dozen.
+                g.scene.preload_hd(gpu);
                 if self.settings.language != 0
                     && let Some(ui) = gpu.ui.as_mut()
                 {
