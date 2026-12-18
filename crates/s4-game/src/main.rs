@@ -20,7 +20,7 @@
 //! reached TICK, before a capture at the same tick.
 //!
 //! Window keys: arrows scroll while held (camera.rs `Camera`), PageUp / numpad −
-//! zoom in, PageDown / numpad + zoom out, Home to the start, P pause, = / - game speed, Alt+1 / 2 / 3 1x / 2x / 3x speed, G GUI on/off, F5 cloud shadows on/off, Esc the extras menu's quit tab
+//! zoom in, PageDown / numpad + zoom out, Home to the start, P pause, = / - game speed, Alt+1..6 1x / 2x / 3x / 4x / 5x / 10x speed, G GUI on/off, F5 cloud shadows on/off, Esc the extras menu's quit tab
 //! and F6 its message recipients tab (as the original; the start screens still quit on Esc). Mouse: build-page
 //! buttons enter the build mode (markers on the possible sites), left click on a marker places the
 //! building, right click leaves the mode. The cursor on the window's outermost pixel scrolls, a
@@ -2752,8 +2752,9 @@ impl Game {
         };
         if let Some(g) = digit {
             if down && !repeat {
-                // [ours] Alt (Option) + 1 / 2 / 3: 1x / 2x / 3x speed, i.e. levels 1 / 3 / 4 (71 / 35 / 23 ms a tick).
-                let level = [1, 3, 4].get(g as usize - 1).copied();
+                // [ours] Alt (Option) + 1..6: 1x / 2x / 3x / 4x / 5x / 10x speed, i.e. levels
+                // 1 / 3 / 4 / 5 / 6 / 11 (71 / 35 / 23 / 17 / 14 / 7 ms a tick).
+                let level = [1, 3, 4, 5, 6, 11].get(g as usize - 1).copied();
                 let speed_key = self.alt && !self.pointer.ctrl && !self.pointer.shift && !self.network;
                 if let Some(level) = level.filter(|_| speed_key) {
                     self.speed = level;
@@ -2860,7 +2861,8 @@ impl Game {
                 }
             }
             KeyCode::Equal => {
-                self.speed = (self.speed + 1).min(8);
+                // '=' stops at level 8, and does not slow down from Alt+6's level above it.
+                self.speed = (self.speed + 1).min(8).max(self.speed);
                 self.sim.set_speed(self.speed);
             }
             KeyCode::Minus => {
@@ -7525,13 +7527,18 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         g.cur = g.sim.snapshot();
         assert_ne!(g.cur.tick_ms, 0, "unpaused");
-        // Alt+1 / 2 / 3: 1x / 2x / 3x.
-        for (k, ms) in [(KeyCode::Digit2, 35), (KeyCode::Digit3, 23), (KeyCode::Digit1, 71)] {
+        // Alt+1..6: 1x / 2x / 3x / 4x / 5x / 10x.
+        let keys = [(KeyCode::Digit2, 35), (KeyCode::Digit3, 23), (KeyCode::Digit4, 17), (KeyCode::Digit5, 14), (KeyCode::Digit6, 7), (KeyCode::Digit1, 71)];
+        for (k, ms) in keys {
             g.alt = true;
             press(&mut g, &mut gpu, k);
             g.alt = false;
             std::thread::sleep(std::time::Duration::from_millis(300));
             assert_eq!(g.sim.snapshot().tick_ms, ms, "Alt+{k:?}");
+            if ms == 7 {
+                press(&mut g, &mut gpu, KeyCode::Equal);
+                assert_eq!(g.speed, 11, "'=' keeps 10x");
+            }
         }
     }
 
