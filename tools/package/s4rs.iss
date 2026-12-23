@@ -13,6 +13,10 @@
   #define OutDir "..\..\target\package"
 #endif
 
+#ifndef Arch
+  #define Arch "x64"
+#endif
+
 [Setup]
 AppId={{33EA8DA1-BCD9-4DCF-84D0-B6B7E4A7F5A6}
 AppName=S4RS
@@ -25,10 +29,19 @@ DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 OutputDir={#OutDir}
+#if Arch == "arm64"
+OutputBaseFilename=S4RS-Setup-{#AppVersion}-arm64
+#else
 OutputBaseFilename=S4RS-Setup-{#AppVersion}
+#endif
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

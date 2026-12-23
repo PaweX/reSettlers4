@@ -183,6 +183,7 @@ bundled Lua.
 | System | Extra setup |
 | --- | --- |
 | Windows | Visual Studio Build Tools with the C++ workload |
+| Windows on ARM | The same, plus the MSVC ARM64 build tools: see [BUILDING-windows-arm64.md](BUILDING-windows-arm64.md) |
 | Debian, Ubuntu | `sudo apt install build-essential pkg-config libasound2-dev` |
 | Fedora | `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel` |
 | macOS | `xcode-select --install` |
