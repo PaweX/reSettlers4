@@ -5,7 +5,8 @@
 //!   0x59a240): each becomes a passenger record (0x58e760) and gets event 0x18 with its exit
 //!   place on the shore; the ferry's own move to the first water node by that place fails (the
 //!   coast's water is shallow, not open for ships), so it stands and everyone who checks in is
-//!   taken aboard at once (0x58e6b0 → 0x58e0a0: ON_BOARD, off the map, the cart at position 0).
+//!   taken aboard at once (0x58e6b0 → 0x58e0a0: ON_BOARD, off the map, neither VISIBLE nor
+//!   SELECTABLE, the cart at position 0).
 //!   The ferry sails 25 nodes along the coast (`SendTo`), 5009 unloads: each passenger gets a
 //!   node near the land nearest to the ferry (0x58dd70) and event 0x19 and is on the map again;
 //!   the list and the weights are empty. Deterministic.
@@ -126,6 +127,8 @@ fn run() -> Option<Run> {
                 aboard[k] = Some(w.tick);
                 let e = w.entities.by_index(id as u32)?;
                 assert!(e.flags & flag::ON_BOARD != 0, "{id} ON_BOARD");
+                assert_eq!(e.flags & flag::VISIBLE, 0, "{id} not drawn aboard");
+                assert_eq!(e.flags & flag::SELECTABLE, 0, "{id} not selectable aboard");
                 assert_eq!(e.flags & flag::ATTACHED, 0, "{id} detached");
                 if id == c {
                     assert_eq!(e.pos, Y16X16(0), "the cart is at position 0");

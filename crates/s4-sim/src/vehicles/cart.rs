@@ -300,7 +300,10 @@ pub fn update_flags(world: &mut World, id: u16) {
     let Some(e) = world.entities.by_index_mut(id as u32) else { return };
     e.flags &= if e.flags & 0x400 != 0 { !0x4400 } else { !0x2400 };
     if full && !busy && !on_ferry {
-        e.flags |= flag::SELECTABLE;
+        // 0x4000 ("selected as other") must go, or the client refuses to send the cart. It is left
+        // from the updates before the cart was full: 0x400, which would clear it above, is only
+        // set by the client's selection and never reaches the simulation.
+        e.flags = (e.flags & !0x4000) | flag::SELECTABLE;
         return;
     }
     let f = e.flags;
@@ -887,7 +890,8 @@ pub fn settler_entered(world: &mut World, cart: u16, settler: u16) {
         world.layers.map_object[n] = 0;
     }
     if let Some(e) = world.entities.by_index_mut(settler as u32) {
-        e.flags |= flag::ON_BOARD;
+        // Not drawn inside (a carrier's role has cleared VISIBLE already, a pioneer's has not).
+        e.flags = (e.flags | flag::ON_BOARD) & !flag::VISIBLE;
     }
     let carrier = data(world, cart).is_some_and(|c| c.settlers.iter().any(|s| s.id == settler as i32 && s.kind == SETTLER_CARRIER));
     let eco = eco_at(world, cart_pos);

@@ -276,7 +276,8 @@ pub fn settler_entered(world: &mut World, id: u16, entity: u16) {
 
 /// 0x58e0a0: everyone who arrived and is not aboard comes aboard: a land vehicle leaves the
 /// map (0x59a520) with position 0 and is unregistered, a settler leaves the war map and its
-/// node; ON_BOARD, detached from the ferry (vtbl+0x40), the weight aboard grows. False (and the
+/// node; ON_BOARD and neither VISIBLE nor SELECTABLE (as `load_direct`), detached from the ferry
+/// (vtbl+0x40), the weight aboard grows. False (and the
 /// rest stays) at a record whose entity is neither.
 fn load_arrived(world: &mut World, id: u16) -> bool {
     let mut k = 0;
@@ -295,7 +296,7 @@ fn load_arrived(world: &mut World, id: u16) -> bool {
                 }
                 world.unregister_from_logic_update(p.id);
                 if let Some(e) = world.entities.by_index_mut(p.id as u32) {
-                    e.flags |= flag::ON_BOARD;
+                    e.flags = (e.flags | flag::ON_BOARD) & !0x2100;
                 }
             }
             ObjType::Settler => {
@@ -306,7 +307,7 @@ fn load_arrived(world: &mut World, id: u16) -> bool {
                     world.layers.map_object[n] = 0;
                 }
                 if let Some(e) = world.entities.by_index_mut(p.id as u32) {
-                    e.flags |= flag::ON_BOARD;
+                    e.flags = (e.flags | flag::ON_BOARD) & !0x2100;
                 }
                 // (Deselected if selected, 0x4eda10: the client's.)
             }
