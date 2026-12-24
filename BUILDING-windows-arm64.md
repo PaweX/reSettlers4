@@ -1,4 +1,4 @@
-# Building S4RS on Windows ARM64 (Snapdragon X)
+# Building S4RS on Windows ARM64 (tested on Snapdragon X)
 
 ## 1. Requirements
 - Windows 11 on ARM64.
@@ -84,5 +84,4 @@ cargo test --release --locked --workspace --no-fail-fast                 # all t
 | No videos | `winget install Gyan.FFmpeg` (the x64 build runs under emulation). |
 
 ## 7. Not verified yet
-- The ARM64 build has not been run on real hardware.
 - Network games between ARM64 and x64 (lockstep) need testing for desyncs.
