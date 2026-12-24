@@ -417,6 +417,14 @@ pub(crate) fn step(world: &mut World, id: u16, s: u32, check: bool) {
     let Some(v) = get(world, id) else { return };
     if check && v.b5c & 0x70 != 0 {
         next_task(world, id);
+        // A vehicle that checked into a ferry in this step: `next_task` made it VISIBLE and
+        // registered it again, so hide and unregister it once more.
+        if let Some(e) = world.entities.by_index_mut(id as u32)
+            && e.flags & crate::entity::flag::ON_BOARD != 0
+        {
+            e.flags &= !0x2100;
+            world.unregister_from_logic_update(id);
+        }
         return;
     }
     let t = if v.task == task::IDLE { task::IDLE } else { task::GO };

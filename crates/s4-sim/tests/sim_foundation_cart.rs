@@ -111,6 +111,10 @@ fn run(ticks: u32) -> Option<Run> {
         if goods_in.is_none() && cd.goods_in >= 14 {
             goods_in = Some(w.tick);
         }
+        for s in cd.settlers.iter().filter(|s| s.inside) {
+            let e = w.entities.by_index(s.id as u32)?;
+            assert_eq!(e.flags & flag::VISIBLE, 0, "settler {} not drawn inside the cart", s.id);
+        }
         let full = cd.is_full();
         let flags = w.entities.by_index(c as u32)?.flags;
         if full && !sent {
@@ -119,6 +123,8 @@ fn run(ticks: u32) -> Option<Run> {
                 assert!(w.tick <= goods_in?.max(pioneers_in?).max(carriers_in?) + 16, "a full foundation cart becomes selectable");
                 continue;
             }
+            // The client clears the selection instead of sending an "other" (0x4000) entity.
+            assert_eq!(flags & 0x4000, 0, "a full foundation cart can be sent by the player");
             // Out of the territory: the first cart node of nobody's land 15..25 from the start.
             let (tx, ty) = s4_sim::spiral::walk(w.grid, vx, vy, 30).skip(s4_sim::spiral::first(12)).find(|&(x, y)| {
                 let n = w.grid.index(x as u32, y as u32);
