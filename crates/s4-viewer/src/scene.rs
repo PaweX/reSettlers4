@@ -523,6 +523,17 @@ impl Scene {
     }
 }
 
+/// A map as a savegame names it, so that another install finds it: relative to the game's `Map`
+/// folder, a random map by its `RD_` name, else its path.
+pub fn saved_map_name(map: &std::path::Path) -> String {
+    let stem = map.file_stem().unwrap_or_default().to_string_lossy();
+    match map.strip_prefix(s4_formats::game_dir().join("Map")) {
+        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+        Err(_) if stem.starts_with("RD_") => stem.into_owned(),
+        Err(_) => map.to_string_lossy().into_owned(),
+    }
+}
+
 /// A map path as given, or relative to the game's `Map\` directory (`.map` optional). A random
 /// map's name `RD_<key>` (also a missing file of that name) is the generated map
 /// (`s4_mapgen::map_path`; the release generates it from the name at the game start, 0x5069b0).
@@ -539,6 +550,13 @@ pub fn resolve_map(m: &str) -> std::path::PathBuf {
         }
     }
     let base = s4_formats::game_dir().join("Map");
+    // Older savegames hold a full path: look for what follows its `Map` folder.
+    if let Some((_, rel)) = m.replace('\\', "/").rsplit_once("/Map/") {
+        let q = s4_formats::path::resolve(base.join(rel));
+        if q.exists() {
+            return q;
+        }
+    }
     let q = s4_formats::path::resolve(base.join(m));
     if q.exists() { q } else { s4_formats::path::resolve(base.join(format!("{m}.map"))) }
 }

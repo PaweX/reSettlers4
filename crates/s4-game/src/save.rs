@@ -54,7 +54,7 @@ pub struct Header {
     pub name: String,
     /// Seconds since the Unix epoch.
     pub saved_at: u64,
-    /// The map file and its hash (`s4_net::map_hash`).
+    /// The map (`s4_viewer::scene::saved_map_name`) and its file's hash (`s4_net::map_hash`).
     pub map: String,
     pub map_hash: u64,
     pub tick: u32,
@@ -455,7 +455,7 @@ pub fn write(path: &Path, s: SaveInput<'_>) -> Result<Header> {
         version: VERSION,
         name: s.name.into(),
         saved_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-        map: s.map.to_string_lossy().into_owned(),
+        map: s4_viewer::scene::saved_map_name(s.map),
         map_hash: s4_net::map_hash(s.map).unwrap_or(0),
         tick: w.tick,
         rules: rules_fingerprint(&w.rules),

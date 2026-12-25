@@ -238,7 +238,7 @@ fn load_world(setup: &SimSetup, path: &std::path::Path) -> anyhow::Result<(World
     crate::save::note_rules(&rules);
     s4_viewer::building_dialog::warm();
     let l = crate::save::read(path, rules)?;
-    let map = std::path::PathBuf::from(&l.header.map);
+    let map = s4_viewer::scene::resolve_map(&l.header.map);
     let local = l.client.local.max(1);
     let race = l.world.players.get(local as usize).and_then(|p| p.as_ref()).map_or(0, |p| p.race as i32);
     let players = l.world.players.iter().skip(1).filter(|p| p.is_some()).count() as i32;
