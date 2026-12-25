@@ -299,7 +299,7 @@ impl Economy {
 
     /// `CEcoSectorMgr::NewEcoSector(owner)` at the slot the tiling chose (+ `RegisterEcoSector`,
     /// `CPlayerGameData::AddEcoSectorId`).
-    fn create(&mut self, id: u16, owner: u8, race: u8, supply: SupplyMap, weapons: Vec<u8>, tools: Vec<u8>) {
+    pub(crate) fn create(&mut self, id: u16, owner: u8, race: u8, supply: SupplyMap, weapons: Vec<u8>, tools: Vec<u8>) {
         let uid = self.next_unique;
         self.next_unique += 1;
         if let Some(s) = self.sectors.get_mut(id as usize) {

@@ -52,13 +52,19 @@ pub mod agent {
 
 /// The normal sector AI's reservoirs (+0x8c0 + 0x50·k).
 pub mod force {
-    /// +0xa00: swordsmen taken from the slots to occupy towers (0x441de0).
-    pub const OCCUPY: u8 = 4;
+    /// +0x8c0: soldiers escorting the sector's gardeners (unused by the release AI).
+    pub const GARDENER_ESCORT: u8 = 0;
     /// +0x9b0: the units of event 0x14 (new units on the sector).
     pub const NEW: u8 = 3;
+    /// +0xa00: swordsmen taken from the slots to occupy towers (0x441de0).
+    pub const OCCUPY: u8 = 4;
+    /// +0xa50: gardeners (type 50) clearing dark land on own/allied territory (unused by the release AI).
+    pub const GARDENERS: u8 = 6;
 }
 
 /// Military buildings: small tower, large tower, castle.
+// TODO: Normal AI only evaluates military buildings 46..=48 and ignores dark land when expanding
+// or placing towers near the Dark Tribe (buildings 49..=51).
 const FIRST_TOWER: u16 = 46;
 const LAST_TOWER: u16 = 48;
 

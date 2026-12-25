@@ -257,6 +257,34 @@ pub fn walker_end(lines: &[u32], hotspot: (i32, i32)) -> (i8, i8) {
     (x as i8, y as i8)
 }
 
+#[cfg(test)]
+impl Rules {
+    /// Rules with every table empty, for unit tests that run without the game data.
+    pub(crate) fn empty() -> Rules {
+        Rules {
+            buildings: Vec::new(),
+            military: [false; BUILDING_MAX],
+            settler_health: vec![[0; SETTLER_MAX]; RACES],
+            settler_damage: vec![[0; SETTLER_MAX]; RACES],
+            settler_armor: vec![[0; SETTLER_MAX]; RACES],
+            settler_misc: vec![[0; SETTLER_MAX]; RACES],
+            settler_tool: vec![[0; SETTLER_MAX]; RACES],
+            settler_role: vec![[0; SETTLER_MAX]; RACES],
+            supply: Vec::new(),
+            warrior_type: [0; SETTLER_MAX],
+            object_frames: Vec::new(),
+            jobs: Default::default(),
+            build: Default::default(),
+            work: Default::default(),
+            logic: Default::default(),
+            animals: Default::default(),
+            dark: Default::default(),
+            magic: Default::default(),
+            vehicles: Default::default(),
+        }
+    }
+}
+
 impl Rules {
     /// `gfx5` is `Gfx\5.gfx` (the landscape-object file).
     pub fn new(data: &GameData, gfx5: &GfxFile) -> Rules {

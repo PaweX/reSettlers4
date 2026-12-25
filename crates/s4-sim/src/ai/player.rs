@@ -169,11 +169,11 @@ fn ensign(world: &World, id: u16) -> Option<(i32, i32)> {
 /// pioneers, geologists, gardeners. (Its vehicle types, 0xff0518, need the vehicle lists.)
 fn settler_types(race: u8) -> &'static [u16] {
     match race {
-        0 => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 44, 45, 49, 47, 46],
-        1 => &[29, 30, 31, 32, 33, 34, 38, 39, 40, 44, 45, 49, 47, 46],
-        2 => &[29, 30, 31, 32, 33, 34, 41, 42, 43, 44, 45, 49, 47, 46],
+        0 => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 44, 45, 49, 47, 46, 50],
+        1 => &[29, 30, 31, 32, 33, 34, 38, 39, 40, 44, 45, 49, 47, 46, 50],
+        2 => &[29, 30, 31, 32, 33, 34, 41, 42, 43, 44, 45, 49, 47, 46, 50],
         3 => &[52, 29, 32, 54],
-        _ => &[29, 30, 31, 32, 33, 34, 61, 62, 63, 44, 45, 49, 47, 46],
+        _ => &[29, 30, 31, 32, 33, 34, 61, 62, 63, 44, 45, 49, 47, 46, 50],
     }
 }
 
@@ -451,7 +451,12 @@ pub fn dispatch(world: &mut World, player: u8) {
                 // sector 0: every sector AI's vtbl+0x1c (`sector::new_squad`).
                 (!dark && ev.a != 8 && ev.a != 0xd).then_some(0)
             }
-            0x1d => dark.then_some(0),
+            0x1d => {
+                if !dark && ev.b != 0 {
+                    super::normal_agents::on_dark_land(world, player);
+                }
+                dark.then_some(0)
+            }
             _ => Some(0),
         };
         if let Some(f) = forward {
@@ -612,8 +617,10 @@ fn execute(world: &mut World, owner: Option<u8>, r: AgentRef, now: u32, _budget:
     };
     let dark = world.ai.players.get(p as usize).and_then(|a| a.as_ref()).is_some_and(|a| a.dark);
     match r {
-        // `CAIAgentGardeners` 0x431740 and `CAIAgentThieves` 0x432910: `return 0`.
-        AgentRef::Sector(_, 4 | 11) if !dark => 0,
+        // `CAIAgentThieves` 0x432910: `return 0`.
+        AgentRef::Sector(_, 11) if !dark => 0,
+        // `CAIAgentGardeners` 0x431740 (stub in release): clear dark land on own/allied territory.
+        AgentRef::Sector(s, 4) if !dark => super::normal_agents::gardeners(world, p, s, now),
         // `CAIAgentEvalOffence` 0x431700: the sector AI's 0x442050, then 0.
         AgentRef::Sector(s, 2) if !dark => {
             super::sector::eval_offence(world, p, s);

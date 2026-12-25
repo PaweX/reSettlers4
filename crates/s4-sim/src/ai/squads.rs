@@ -497,8 +497,12 @@ pub fn suicide_missions(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
 }
 
 /// The settler types the intruder combat watches, in its order (.rdata 0xff0438): saboteur,
-/// thief, geologist, pioneer, gardener, priest.
-const INTRUDERS: [u16; 6] = [46, 48, 49, 47, 50, 45];
+/// thief, geologist, pioneer, gardener, priest, plus Dark Tribe dark gardener and shaman.
+const INTRUDERS: [u16; 8] = [46, 48, 49, 47, 50, 45, 52, 54];
+/// The entries of [`INTRUDERS`] the release watches.
+const RELEASE_INTRUDERS: usize = 6;
+/// Settler type of the Dark Tribe shaman (treated as an attack when on or near own land).
+const SHAMAN: u16 = 54;
 
 /// 0x5b17e0 `(player, x, y)`: 0 when the node is the player's land; 1 when, from a node of a
 /// 16×16 square whose neighbourhood holds the player's land (owner-map byte 1) and that is the
@@ -540,7 +544,9 @@ fn set_partner(world: &mut World, id: u16, v: u16) {
 /// nearest swordsman of a squad (type 5) with more than 5 members (at most 5 swordsmen looked at
 /// per squad, a squad's search ends at one within 30, the squads' search at one within 39), who
 /// joins the reservoir's front. The hunter is told (its info's partner) and walks to the
-/// intruder. Returns the intruders that got a free hunter of the reservoir.
+/// intruder. Shamans (type 54) usually arrive with an escort squad, so up to 3 defenders are
+/// assigned per shaman (reservoir cap 18) and the squad agent is woken as for an attack.
+/// Returns the intruders that got a free hunter of the reservoir.
 fn hunt(world: &mut World, p: u8, s: u8, kind: u16) -> i32 {
     let r2 = TfRef::Force(p, s, 2);
     let sector = sector::sector_of(world, p, s);
@@ -559,35 +565,49 @@ fn hunt(world: &mut World, p: u8, s: u8, kind: u16) -> i32 {
             id = e.next;
         }
     }
+    let is_shaman = kind == SHAMAN;
+    let needed = if is_shaman { 3 } else { 1 };
+    let r2_cap = if is_shaman { 18 } else { 10 };
+    let mut woke_squads = false;
     let mut n = 0;
     for e in targets {
         let Some(ep) = world.entities.by_index(e as u32).map(|x| x.pos) else { continue };
         if near_own_land(world, p, ep.x(), ep.y()) < 0 {
             continue;
         }
-        let mut hunter = 0u16;
-        let (mut cand, mut best) = (0u16, 0x4000);
+        if is_shaman && !woke_squads {
+            woke_squads = true;
+            let at = world.ai.tick.wrapping_add(15);
+            sector::due_at(world, p, s, sector::agent::SQUADS, at);
+        }
+        let mut assigned = 0;
         for m in tfs::members(world, r2) {
-            let partner = sector::partner(world, m);
-            if partner == 0 {
-                let Some(mp) = world.entities.by_index(m as u32).map(|x| x.pos) else { continue };
-                let d = crate::spiral::grid_distance(ep.x() - mp.x(), ep.y() - mp.y());
-                if d < best {
-                    best = d;
-                    cand = m;
+            if sector::partner(world, m) == e {
+                assigned += 1;
+                if assigned == 1 {
+                    tfs::move_entity(world, m, ep.x(), ep.y(), true);
                 }
-            } else if partner == e {
-                hunter = m;
-                break;
             }
         }
-        if hunter == 0 {
-            if cand != 0 && best < 0x28 {
+        while assigned < needed {
+            let mut cand = 0u16;
+            let mut best = 0x4000;
+            for m in tfs::members(world, r2) {
+                if sector::partner(world, m) == 0 {
+                    let Some(mp) = world.entities.by_index(m as u32).map(|x| x.pos) else { continue };
+                    let d = crate::spiral::grid_distance(ep.x() - mp.x(), ep.y() - mp.y());
+                    if d < best {
+                        best = d;
+                        cand = m;
+                    }
+                }
+            }
+            let hunter = if cand != 0 && best < 0x28 {
                 n += 1;
-                hunter = cand;
+                cand
             } else {
-                if tfs::count(world, r2) >= 10 {
-                    continue;
+                if tfs::count(world, r2) >= r2_cap {
+                    break;
                 }
                 let (mut best, mut pick) = (0x4000, 0u16);
                 for t in tfs::list(world, p, s, class::SQUAD) {
@@ -614,7 +634,7 @@ fn hunt(world: &mut World, p: u8, s: u8, kind: u16) -> i32 {
                     }
                 }
                 if pick == 0 {
-                    continue;
+                    break;
                 }
                 // vtbl+0x14 mode 1: to the front.
                 super::player::add_to(world, pick, r2);
@@ -623,12 +643,15 @@ fn hunt(world: &mut World, p: u8, s: u8, kind: u16) -> i32 {
                 {
                     x.members.insert(0, pick);
                 }
-                hunter = pick;
+                pick
+            };
+            if hunter != 0 && sector::has_info(world, hunter) {
+                set_partner(world, hunter, e);
+                tfs::move_entity(world, hunter, ep.x(), ep.y(), true);
+                assigned += 1;
+            } else {
+                break;
             }
-        }
-        if hunter != 0 && sector::has_info(world, hunter) {
-            set_partner(world, hunter, e);
-            tfs::move_entity(world, hunter, ep.x(), ep.y(), true);
         }
     }
     n
@@ -647,10 +670,13 @@ fn go_back(world: &mut World, p: u8, s: u8, id: u16) {
 }
 
 fn intruder_step(world: &mut World, p: u8, s: u8) -> u16 {
+    // Without a Dark Tribe enemy the release's six types are cycled.
+    let dark_enemy = (1..=8u8).any(|q| world.race_of(q) == 3 && world.alliances.hostile(p, q));
+    let types = if dark_enemy { INTRUDERS.len() } else { RELEASE_INTRUDERS };
     let r = super::sched::AgentRef::Sector(s, sector::agent::INTRUDERS);
     let Some(a) = world.ai.players[p as usize].as_mut().and_then(|a| super::sched::Agents::agent(&mut a.body, r)) else { return INTRUDERS[0] };
     a.state += 1;
-    if a.state as u32 > 5 {
+    if a.state as usize >= types {
         a.state = 0;
     }
     INTRUDERS[a.state as usize]
