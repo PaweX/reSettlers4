@@ -9,6 +9,7 @@
 
 use s4_sim::{Command, PlayerCommand};
 use s4_viewer::client;
+use s4_viewer::eyecatcher_sidebar::{KINDS, cycle};
 use s4_viewer::gpu::Gpu;
 use s4_viewer::guistate::{UiEvent, build_button};
 
@@ -22,11 +23,13 @@ pub struct BuildMode {
     pub building: Option<u8>,
     /// The page button that entered the mode (released when the mode ends).
     button: Option<(usize, u16)>,
+    /// The eye catcher built with last, by button or key: where '.' and ',' carry on from.
+    eyecatcher: Option<u8>,
 }
 
 impl BuildMode {
     pub fn new(player: u8) -> BuildMode {
-        BuildMode { player, building: None, button: None }
+        BuildMode { player, building: None, button: None, eyecatcher: None }
     }
 
     /// GUI events: a pressed build button enters the mode for its building, releasing it leaves.
@@ -36,6 +39,7 @@ impl BuildMode {
             let Some(t) = build_button(dialog, link) else { continue };
             if effects & 1 != 0 {
                 self.building = Some(t);
+                self.remember(t);
                 self.button = Some((dialog, link));
                 sim.set_markers(Some((self.player, t)));
                 tracing::info!("build mode: building type {t}");
@@ -44,6 +48,32 @@ impl BuildMode {
                 self.button = None;
                 sim.set_markers(None);
             }
+        }
+    }
+
+    /// Enter the mode for `building` without a page button (a key's shortcut): a mode already
+    /// running is left first, so its page button is released.
+    pub fn enter(&mut self, building: u8, gpu: &mut Gpu, sim: &SimHandle) {
+        self.cancel(gpu, sim);
+        self.building = Some(building);
+        self.remember(building);
+        sim.set_markers(Some((self.player, building)));
+        tracing::info!("build mode: building type {building} (key)");
+    }
+
+    fn remember(&mut self, building: u8) {
+        if KINDS.contains(&building) {
+            self.eyecatcher = Some(building);
+        }
+    }
+
+    /// The type '.' (`step` 1) or ',' (-1) asks for: the neighbour of the eye catcher being
+    /// placed; outside that mode, the last one used again.
+    pub fn eyecatcher_key(&self, step: i8) -> u8 {
+        let placing = self.building.filter(|t| KINDS.contains(t));
+        match (placing, self.eyecatcher) {
+            (None, Some(last)) => last,
+            _ => cycle(placing, step),
         }
     }
 

@@ -22,3 +22,7 @@ opt-level = 3
 # script does not track the C files: after editing them, `cargo clean -p mlua-sys -p lua-src`.
 [patch.crates-io]
 lua-src = { path = "vendor/lua-src" }
+# kira 0.12.5 with an end-of-file fix (vendor/kira, src/sound/streaming/sound/decode_scheduler.rs):
+# a streaming decoder thread spun forever on a file that decodes fewer frames than its header
+# reports (tesselode/kira#167). Drop this once a release fixes it.
+kira = { path = "vendor/kira" }

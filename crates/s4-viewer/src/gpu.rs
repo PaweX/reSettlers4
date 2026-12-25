@@ -139,6 +139,8 @@ impl Gpu {
         tracing::info!("adapter: {:?}", adapter.get_info());
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("s4rs"),
+            // For the HD patch's sprites (hd_gpu.rs), where the GPU has it.
+            required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
             ..Default::default()
         }))?;
         Ok((adapter, device, queue))
@@ -258,6 +260,7 @@ impl Gpu {
     /// the render target).
     pub fn capture(&mut self, view: View) -> anyhow::Result<Vec<u8>> {
         let (w, h) = self.size();
+        self.load_hd(view);
         let tex = self.target_texture("capture");
         self.render(&tex.create_view(&Default::default()), view);
         let row = (w * 4).div_ceil(256) * 256;
@@ -291,6 +294,22 @@ impl Gpu {
         Ok(out)
     }
 
+    /// The camera as drawn: zoom times the scale factor under HiDPI.
+    fn drawn(&self, view: View) -> View {
+        if self.effects.hidpi { View { zoom: view.zoom * self.scale_factor, ..view } } else { view }
+    }
+
+    /// Load the HD frames `view` (and the camera window) shows, waiting for them.
+    fn load_hd(&mut self, view: View) {
+        let size = self.size();
+        let view = self.drawn(view);
+        let window = self.camera_window.filter(|_| self.show_gui);
+        let k = self.gui_scale;
+        let Some(s) = &mut self.sprites else { return };
+        let window = window.map(|(v, r)| (View { zoom: v.zoom * k, ..v }, ((r.2 as f32 * k) as u32, (r.3 as f32 * k) as u32)));
+        s.load_hd(&self.device, &self.queue, view, size, window);
+    }
+
     /// Compose the GUI panel and upload it if a change asked for it since the last time.
     pub fn flush_gui(&mut self) {
         if !std::mem::take(&mut self.gui_dirty) {
@@ -318,7 +337,7 @@ impl Gpu {
         }
         self.flush_gui();
         let fx = self.effects;
-        let view = if fx.hidpi { View { zoom: view.zoom * self.scale_factor, ..view } } else { view };
+        let view = self.drawn(view);
         if let Some(t) = &mut self.terrain {
             t.ao_enabled = fx.ao;
         }
@@ -346,6 +365,7 @@ impl Gpu {
         if let Some(s) = &mut self.sprites {
             s.ui_apart = clouds.is_some();
             let _t = crate::perf::span("gpu: sprite prepare");
+            s.begin_frame(&self.device, &self.queue, view);
             s.prepare(&self.device, &self.queue, view, (w, h));
         }
         if let Some(c) = clouds {

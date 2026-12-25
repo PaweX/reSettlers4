@@ -1360,10 +1360,19 @@ impl ScriptRunner {
             world: std::ptr::null_mut(),
             tutorial: tutorial.clone(),
         };
-        let engine = src.and_then(|(bytes, name)| {
+        // A map without a script (random maps) still gets an engine: the default victory and
+        // defeat checks run from it, and its host state goes into the savegame.
+        let name = src.as_ref().map_or("(none)", |(_, name)| name.as_str()).to_string();
+        let engine = (|| {
             let mut e = ScriptEngine::new(host).ok()?;
             e.host_mut().world = world;
-            let started = e.load(&bytes, &name).and_then(|_| e.start());
+            let started = match &src {
+                Some((bytes, name)) => e.load(bytes, name).and_then(|_| e.start()),
+                None => {
+                    e.load_none();
+                    e.start()
+                }
+            };
             e.host_mut().world = std::ptr::null_mut();
             match started {
                 Ok(()) => {
@@ -1375,7 +1384,7 @@ impl ScriptRunner {
                     None
                 }
             }
-        });
+        })();
         ScriptRunner { engine }
     }
 
