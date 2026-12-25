@@ -2736,6 +2736,17 @@ impl Game {
         client::recompose(gpu);
     }
 
+    /// Run one minute of game time at once; the window stands still meanwhile.
+    fn skip_minute(&mut self) {
+        if self.network || self.cur.tick_ms == 0 {
+            return;
+        }
+        self.sim.step(TICKS_PER_MINUTE);
+        // Nothing to interpolate from: the previous snapshot is a minute old.
+        self.cur = self.sim.snapshot();
+        self.prev = self.cur.clone();
+    }
+
     fn key(&mut self, gpu: &mut Gpu, code: KeyCode, down: bool, repeat: bool) {
         let size = self.scene.source.w;
         let digit = match code {
@@ -2840,6 +2851,9 @@ impl Game {
                 }
             }
             _ if !down || repeat => {}
+            // Skip one minute of game time: F12 in the original, F9 in the History Edition.
+            // Single player only (the peers of a network game run in lockstep), not while paused.
+            KeyCode::F9 | KeyCode::F12 => self.skip_minute(),
             // 'P' (case 0xd, 0x50 / 0x70) and VK_PAUSE (case 0x13): 0x514be0.
             KeyCode::KeyP | KeyCode::Pause => {
                 let paused = self.cur.tick_ms == 0;
@@ -2956,7 +2970,8 @@ impl Game {
             snd.gui(sound::gui::Procs::Game, &calls);
             snd.ui(&msg_sounds);
         }
-        for (tick, events) in &ticks {
+        // After a skipped minute only the last ticks are heard, not a minute of sounds at once.
+        for (tick, events) in &ticks[ticks.len().saturating_sub(AUDIBLE_TICKS)..] {
             if let Some(snd) = &mut self.sound {
                 snd.tick(events, &self.cur, &lis);
             }
@@ -3025,6 +3040,11 @@ impl Game {
         gpu.draw(self.cam.view());
     }
 }
+
+/// One minute of game time at 71 ms per tick.
+const TICKS_PER_MINUTE: u32 = 840;
+/// The most ticks of one frame whose sounds are played.
+const AUDIBLE_TICKS: usize = 16;
 
 /// The GPU without a previous game's or the menu's layers.
 /// The game's frame without our tooling over it (the monitor): what a save's thumbnail shows.
