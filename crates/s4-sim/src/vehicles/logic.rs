@@ -133,7 +133,7 @@ fn convert_event(world: &mut World, id: u16, ev: &EntityEvent) -> bool {
         // The building it stood in started (7): out, a new list on its place.
         7 => {
             if let Some(e) = world.entities.by_index_mut(id as u32) {
-                e.flags = (e.flags & !0x8000) | 0x2000;
+                e.flags = (e.flags & !flag::ON_BOARD) | flag::SELECTABLE;
             }
             let r = new_task_list(world, id, pos.x(), pos.y(), 0);
             if let Some(v) = get_mut(world, id) {
@@ -153,7 +153,7 @@ fn convert_event(world: &mut World, id: u16, ev: &EntityEvent) -> bool {
                 super::put_on_map(world, id, to);
                 if let Some(e) = world.entities.by_index_mut(id as u32) {
                     e.pos = to;
-                    e.flags = (e.flags & !flag::ON_BOARD) | 0x2100;
+                    e.flags = (e.flags & !flag::ON_BOARD) | flag::VISIBLE | flag::SELECTABLE;
                 }
                 if let Some(v) = get_mut(world, id) {
                     v.target_pos = 0;
@@ -222,7 +222,7 @@ fn come_to_vehicle(world: &mut World, id: u16, vehicle: u16) -> bool {
             crate::group::remove_all(world, id);
             // (Deselected if selected, 0x4eda10: the client's.)
             let owner = world.entities.by_index_mut(id as u32).map_or(0, |e| {
-                e.flags &= !0x2200;
+                e.flags &= !(flag::SELECTABLE | flag::SELECTED);
                 e.owner
             });
             crate::ai::post_event(world, 0x12, owner as i32, id as i32, vehicle as i32);
@@ -422,7 +422,7 @@ pub(crate) fn step(world: &mut World, id: u16, s: u32, check: bool) {
         if let Some(e) = world.entities.by_index_mut(id as u32)
             && e.flags & crate::entity::flag::ON_BOARD != 0
         {
-            e.flags &= !0x2100;
+            e.flags &= !(flag::VISIBLE | flag::SELECTABLE);
             world.unregister_from_logic_update(id);
         }
         return;

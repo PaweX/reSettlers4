@@ -344,18 +344,18 @@ pub fn add_vehicle(world: &mut World, x: i32, y: i32, player: u8, kind_in: u16, 
         ferry: None,
         transport: None,
     };
-    let mut flags = info.flags | 0x0203_0100;
+    let mut flags = info.flags | flag::READY | flag::VULNERABLE_MASK | flag::VISIBLE;
     if under_construction {
         // InitBuildInfo 0x594750: READY off, BIRTH and VISIBLE on.
         let (b, i) = (info.boards.clamp(0, 255) as u8, info.ironbars.clamp(0, 255) as u8);
         v.build = [b, b, i, i];
         let sum = b as u16 + i as u16;
         v.progress = [0, sum, 0xfffe / sum.max(1), 1, 0];
-        flags = 0x0100_0100;
+        flags = flag::BIRTH | flag::VISIBLE;
     }
     flags |= (info.x10 as u32) & flag::WARRIOR_TYPE_MASK;
     let mut e = Entity::new(obj_type, kind, player, race, Y16X16::pack(x, y), EntityData::Vehicle(crate::entity::VehicleData(Box::new(v))));
-    e.flags = (e.flags & !0x2800) | flags;
+    e.flags = (e.flags & !(flag::SELECTABLE | 0x800)) | flags;
     world.entities.insert(id, e);
     if under_construction {
         world.register_for_logic_update(id, 16);
@@ -512,7 +512,7 @@ pub fn finish(world: &mut World, id: u16) {
     unlink(world, id, i);
     let info = world.rules.vehicles.get(race, k as u8);
     if let Some(e) = world.entities.by_index_mut(id as u32) {
-        e.flags = (e.flags & !flag::BIRTH) | info.flags | 0x0203_0100;
+        e.flags = (e.flags & !flag::BIRTH) | info.flags | flag::READY | flag::VULNERABLE_MASK | flag::VISIBLE;
     }
     let m = &mut world.vehicles;
     m.building[i] = m.building[i].saturating_sub(1);

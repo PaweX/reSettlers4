@@ -268,7 +268,7 @@ pub fn init(world: &mut World, id: u16, under_construction: bool, filled: bool) 
     let task = get(world, id).map_or(0, |v| v.task);
     if let Some(e) = world.entities.by_index_mut(id as u32) {
         if !under_construction {
-            e.flags |= 0x0200_0100;
+            e.flags |= flag::READY | flag::VISIBLE;
         }
         e.flags &= !flag::VULNERABLE_MASK;
     }
@@ -298,7 +298,7 @@ pub fn update_flags(world: &mut World, id: u16) {
         None => return,
     };
     let Some(e) = world.entities.by_index_mut(id as u32) else { return };
-    e.flags &= if e.flags & 0x400 != 0 { !0x4400 } else { !0x2400 };
+    e.flags &= if e.flags & 0x400 != 0 { !0x4400 } else { !(flag::SELECTABLE | 0x400) };
     if full && !busy && !on_ferry {
         // 0x4000 ("selected as other") must go, or the client refuses to send the cart. It is left
         // from the updates before the cart was full: 0x400, which would clear it above, is only
@@ -1033,7 +1033,7 @@ fn fill(world: &mut World, id: u16) {
         }
         world.unregister_from_logic_update(s);
         if let Some(e) = world.entities.by_index_mut(s as u32) {
-            e.flags = (e.flags | flag::ON_BOARD) & !0x2100;
+            e.flags = (e.flags | flag::ON_BOARD) & !(flag::VISIBLE | flag::SELECTABLE);
         }
         if let Some(c) = data_mut(world, id) {
             c.settlers.push(CartSettler { called: 1, inside: true, id: s as i32, kind: SETTLER_PIONEER });
@@ -1106,7 +1106,7 @@ fn call_settlers(world: &mut World, cart: u16) -> bool {
             }
             send(world, c, EntityEvent { event: 0x18, kind: 0, data: [cart as i32, 0, 0] });
             if let Some(e) = world.entities.by_index_mut(c as u32) {
-                e.flags &= !0x2200;
+                e.flags &= !(flag::SELECTABLE | flag::SELECTED);
             }
             if let Some(cd) = data_mut(world, cart) {
                 cd.carriers_due -= 1;
