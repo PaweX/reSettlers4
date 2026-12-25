@@ -334,7 +334,7 @@ fn load_from_piles(world: &mut World, id: u16) {
 pub fn set_mode(world: &mut World, id: u16, target: i32, mode: u32) {
     let Some(e) = world.entities.by_index(id as u32) else { return };
     let owner = e.owner;
-    let r = (e.flags & 0xF) as u8;
+    let r = (e.flags & flag::WARRIOR_TYPE_MASK) as u8;
     let m = mode & 0x70_0000;
     let target = if m == 0 { -1 } else { target };
     let Some(b) = bh(world, id) else { return };
@@ -408,7 +408,7 @@ pub fn behavior_update(world: &mut World, id: u16, now: u32, f: u8) {
             } else {
                 let tp = pos_of(world, t);
                 tdist = dist(pos_of(world, id), tp) as u32;
-                let wt = world.entities.by_index(t as u32).map_or(0, |e| e.flags & 0xF) as usize;
+                let wt = world.entities.by_index(t as u32).map_or(0, |e| e.flags & flag::WARRIOR_TYPE_MASK) as usize;
                 tprio = if r[8] < tdist { 0 } else { 10 } + r[10 + wt];
             }
         }
@@ -559,7 +559,7 @@ fn search(world: &World, id: u16, r: &[u32; 25]) -> Found {
                 continue;
             }
             let d = dist(p, pos_of(world, e));
-            let wt = world.entities.by_index(e as u32).map_or(0, |x| x.flags & 0xF) as usize;
+            let wt = world.entities.by_index(e as u32).map_or(0, |x| x.flags & flag::WARRIOR_TYPE_MASK) as usize;
             let v = if d <= range { 10 } else { 0 } + r[10 + wt];
             if (best_v as i32) < v as i32 || d < best_d {
                 best = e;

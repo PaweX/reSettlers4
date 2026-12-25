@@ -296,7 +296,7 @@ fn load_arrived(world: &mut World, id: u16) -> bool {
                 }
                 world.unregister_from_logic_update(p.id);
                 if let Some(e) = world.entities.by_index_mut(p.id as u32) {
-                    e.flags = (e.flags | flag::ON_BOARD) & !0x2100;
+                    e.flags = (e.flags | flag::ON_BOARD) & !(flag::VISIBLE | flag::SELECTABLE);
                 }
             }
             ObjType::Settler => {
@@ -307,7 +307,7 @@ fn load_arrived(world: &mut World, id: u16) -> bool {
                     world.layers.map_object[n] = 0;
                 }
                 if let Some(e) = world.entities.by_index_mut(p.id as u32) {
-                    e.flags = (e.flags | flag::ON_BOARD) & !0x2100;
+                    e.flags = (e.flags | flag::ON_BOARD) & !(flag::VISIBLE | flag::SELECTABLE);
                 }
                 // (Deselected if selected, 0x4eda10: the client's.)
             }
@@ -554,7 +554,7 @@ pub fn load_direct(world: &mut World, id: u16, entity: u16) -> bool {
     }
     world.unregister_from_logic_update(entity);
     if let Some(e) = world.entities.by_index_mut(entity as u32) {
-        e.flags &= !0x2100;
+        e.flags &= !(flag::VISIBLE | flag::SELECTABLE);
     }
     true
 }
@@ -686,7 +686,7 @@ pub fn settler_called(world: &mut World, i: u16, vehicle: u16) -> bool {
     // (Deselected if he is the local player's, 0x4eda10: the client's.)
     super::attach(world, vehicle, i);
     if let Some(e) = world.entities.by_index_mut(i as u32) {
-        e.flags &= !0x2200;
+        e.flags &= !(flag::SELECTABLE | flag::SELECTED);
     }
     if crate::group::word(world, i) != 0 {
         crate::group::remove_all(world, i);
@@ -703,6 +703,6 @@ pub fn settler_ashore(world: &mut World, i: u16, at: Y16X16) {
     crate::create::put_settler_near(world, i, at.x(), at.y());
     crate::warmap::readd(world, i);
     if let Some(e) = world.entities.by_index_mut(i as u32) {
-        e.flags = (e.flags & !flag::ON_BOARD) | 0x2100;
+        e.flags = (e.flags & !flag::ON_BOARD) | flag::VISIBLE | flag::SELECTABLE;
     }
 }
