@@ -1,5 +1,8 @@
 //! Sprite layer: map objects, buildings, settlers, vehicles and piles drawn over the terrain.
 //!
+//! With the HD patch installed, buildings, settlers and vehicles are swapped for its full-colour
+//! frames as they are drawn ([`crate::hd_gpu`]); what follows is the original's sprites.
+//!
 //! # Design
 //! Sprites stay **palette-indexed** on the GPU: an `R8Uint` atlas array holds the decoded RLE
 //! pixels as the original stores them (0 = transparent, 1 = shadow, 2..=255 = palette index), and a
@@ -70,6 +73,7 @@ use s4_formats::logo;
 
 use crate::animate::Pose;
 use crate::gpu::View;
+use crate::hd_gpu::{HdCache, HdRef, Swap};
 use crate::population::Population;
 use crate::terrain::object_fog;
 use crate::waves::{WAVE_JOBS, WAVE_SLOTS_USED, Wave, wave_at};
@@ -288,7 +292,8 @@ pub struct SpriteInstance {
 const FLAG_UI: u32 = 2;
 
 const INSTANCE_BYTES: u64 = 32;
-const UNIFORM_BYTES: u64 = 32;
+/// The view (32 bytes) and the 8 team colours of the HD sprites.
+const UNIFORM_BYTES: u64 = 32 + 8 * 16;
 
 impl SpriteInstance {
     fn write(&self, out: &mut Vec<u8>) {
@@ -373,6 +378,12 @@ pub struct SpriteScene {
     /// Sprite file 1 as the release composes it from the players' logos
     /// ([`SpriteScene::set_logos`]): image → (pixels, palette row).
     logos: HashMap<u32, (IndexedImage, Vec<u8>)>,
+    /// What each instance shows, for the HD swap.
+    hd_refs: Vec<HdRef>,
+    /// The game directory (where an HD patch would be installed).
+    game_dir: std::path::PathBuf,
+    /// See [`SpriteScene::original_art`].
+    original_art: bool,
 }
 
 /// The tribe effects' settler gfx jobs (.rdata 0x1000774, indexed by the effect; the words
@@ -620,6 +631,24 @@ impl SpriteScene {
         Self::from_population_in(pop, &s4_formats::game_dir().join("Gfx"))
     }
 
+    /// The files with art for a game with these races, as (number, image count): piles, objects,
+    /// icons, animals, and each race's buildings, settlers and vehicles.
+    pub fn hd_files(&mut self, races: &[u8]) -> Vec<(u32, u32)> {
+        let mut numbers = vec![3, resolve::OBJECT_FILE, ICON_FILE, ANIMAL_FILE];
+        for &r in races.iter().filter(|&&r| r <= 4) {
+            numbers.extend([10, 20, 30].map(|base| base + r as u32));
+        }
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers.into_iter().filter(|&n| crate::hd::is_hd_file(n)).filter_map(|n| Some((n, self.files.get(n).ok()?.image_count() as u32))).collect()
+    }
+
+    /// Draw the original sprites even with the HD patch installed, for tests whose pixel checks
+    /// need their hard edges. Before the scene is given to a renderer.
+    pub fn original_art(&mut self) {
+        self.original_art = true;
+    }
+
     pub fn from_population_in(pop: &Population, gfx_dir: &Path) -> anyhow::Result<Self> {
         let mut files = Files { dir: gfx_dir.to_path_buf(), open: HashMap::new() };
 
@@ -666,6 +695,9 @@ impl SpriteScene {
             vehicle_frames: HashMap::new(),
             vehicle_turns: HashMap::new(),
             instances: Vec::new(),
+            hd_refs: Vec::new(),
+            game_dir: gfx_dir.parent().unwrap_or(gfx_dir).to_path_buf(),
+            original_art: false,
             stale: false,
             stats: SceneStats::default(),
             files,
@@ -1751,6 +1783,7 @@ impl SpriteScene {
     fn rebuild_instances(&mut self) {
         let _t = crate::perf::span("sprites: rebuild_instances");
         self.instances.clear();
+        self.hd_refs.clear();
         // The effects running at this tick: `RenderObjectLayer` (0x660070) draws them after each
         // row's objects (`CEffects` vtable +4 / +8: the effects of the row, `sub_E33B0` /
         // `sub_E3580`) with the object blitter at the node's
@@ -1895,6 +1928,12 @@ impl SpriteScene {
                 pal_row: s.pal_row,
                 flags: (s.team as u32) | ((ui as u32) * FLAG_UI) | ((p.player as u32 & 7) << 8) | (fog as u32) << 12 | (s.w << 20),
             });
+            let (first, count) = match p.anim {
+                Some((start, n, _, _)) if key.file == p.key.file => (start, n as u32),
+                _ => (key.image, 1),
+            };
+            let images = self.files.open.get(&key.file).map_or(0, |f| f.image_count() as u32);
+            self.hd_refs.push(HdRef { file: key.file, image: key.image, first, count, images, w: s.w, h: s.h, cut: cut as f32 });
         }
     }
 
@@ -2308,6 +2347,9 @@ fn decode_parallel(files: &HashMap<u32, GfxFile>, keys: &[SpriteKey]) -> anyhow:
 // ------------------------------------------------------------------------------------------------
 // GPU
 
+/// World px around the view within which HD frames are loaded.
+const HD_MARGIN: f32 = 96.0;
+
 /// GPU resources of the sprite layer; draws into the main pass after the terrain.
 pub struct SpriteRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -2323,6 +2365,13 @@ pub struct SpriteRenderer {
     world_count: u32,
     /// Placed instances of the current scene (world space, draw order).
     all: Vec<SpriteInstance>,
+    /// Beside `all`.
+    all_hd: Vec<HdRef>,
+    /// The HD patch's sprites, when installed and the GPU can sample them.
+    hd: Option<HdCache>,
+    /// Bound in place of the HD atlas without one.
+    no_hd: wgpu::Texture,
+    sampler: wgpu::Sampler,
     /// While set, [`SpriteRenderer::set_scene`] (also `sync`'s) keeps the instances it has: a
     /// frame that changes the scene several times takes them once, at its end (s4-game
     /// `present`).
@@ -2362,6 +2411,13 @@ impl SpriteRenderer {
                 },
                 tex(1, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2Array),
                 tex(2, wgpu::TextureSampleType::Float { filterable: false }, wgpu::TextureViewDimension::D2),
+                tex(3, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2370,7 +2426,24 @@ impl SpriteRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind = Self::bind_group(device, &layout, &uniforms, &atlas, &palette);
+        let hd = (!scene.original_art).then(|| HdCache::new(device, &scene.game_dir)).flatten();
+        let no_hd = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("no HD"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("HD sprites"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bind = Self::bind_group(device, &layout, &uniforms, &atlas, &palette, hd.as_ref().map_or(&no_hd, HdCache::texture), &sampler);
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sprites"),
             bind_group_layouts: &[&layout],
@@ -2421,6 +2494,10 @@ impl SpriteRenderer {
             count: 0,
             world_count: 0,
             all: scene.instances().to_vec(),
+            all_hd: scene.hd_refs.clone(),
+            hd,
+            no_hd,
+            sampler,
             hold: false,
             srgb_target: format.is_srgb(),
             smooth_shadows: false,
@@ -2505,11 +2582,12 @@ impl SpriteRenderer {
         uniforms: &wgpu::Buffer,
         atlas: &wgpu::Texture,
         palette: &wgpu::Texture,
+        hd: &wgpu::Texture,
+        sampler: &wgpu::Sampler,
     ) -> wgpu::BindGroup {
-        let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+        let array = wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() };
+        let atlas_view = atlas.create_view(&array);
+        let hd_view = hd.create_view(&array);
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sprites"),
             layout,
@@ -2520,6 +2598,8 @@ impl SpriteRenderer {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&palette.create_view(&Default::default())),
                 },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&hd_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sampler) },
             ],
         })
     }
@@ -2532,6 +2612,8 @@ impl SpriteRenderer {
         let _t = crate::perf::span("sprites: set_scene copy");
         self.all.clear();
         self.all.extend_from_slice(scene.instances());
+        self.all_hd.clear();
+        self.all_hd.extend_from_slice(&scene.hd_refs);
     }
 
     /// Replace the instances and upload what the scene added to the atlas and palettes since the
@@ -2543,9 +2625,9 @@ impl SpriteRenderer {
         let grown = scene.atlas.len() as u32 > self.atlas.depth_or_array_layers() || scene.palette_rows > self.palette.height();
         if grown {
             let (atlas, palette) = Self::textures(device, queue, scene);
-            self.bind = Self::bind_group(device, &self.layout, &self.uniforms, &atlas, &palette);
             self.atlas = atlas;
             self.palette = palette;
+            self.rebind(device);
         } else {
             for (&layer, &(y0, y1)) in &dirty.atlas {
                 Self::write_atlas_rows(queue, &self.atlas, scene, layer, y0, y1);
@@ -2557,15 +2639,77 @@ impl SpriteRenderer {
         self.set_scene(scene);
     }
 
+    fn rebind(&mut self, device: &wgpu::Device) {
+        let hd = self.hd.as_ref().map_or(&self.no_hd, HdCache::texture);
+        self.bind = Self::bind_group(device, &self.layout, &self.uniforms, &self.atlas, &self.palette, hd, &self.sampler);
+    }
+
+    /// Once a frame, before [`SpriteRenderer::prepare`]: upload the HD frames that have arrived.
+    pub fn begin_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: View) {
+        if self.hd.as_mut().is_some_and(|hd| hd.begin_frame(device, queue, [view.x, view.y, view.zoom])) {
+            self.rebind(device);
+        }
+    }
+
+    /// Load every HD frame `view` (and `window`, the camera window) shows, waiting for it.
+    pub fn load_hd(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: View, size: (u32, u32), window: Option<(View, (u32, u32))>) {
+        // A few rounds: a full atlas is emptied and asked for again.
+        for _ in 0..4 {
+            if self.hd.is_none() {
+                return;
+            }
+            self.begin_frame(device, queue, view);
+            if let Some((v, s)) = window {
+                self.prepare(device, queue, v, s);
+            }
+            self.prepare(device, queue, view, size);
+            let Some(hd) = &mut self.hd else { return };
+            if !hd.busy() {
+                return;
+            }
+            if hd.finish(device, queue) {
+                self.rebind(device);
+            }
+        }
+    }
+
+    /// Load all HD frames of `files` ([`SpriteScene::hd_files`]) before they are first drawn.
+    pub fn preload_hd(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, files: &[(u32, u32)]) {
+        let _t = crate::perf::span("sprites: preload HD");
+        if self.hd.as_mut().is_some_and(|hd| hd.preload(device, queue, files)) {
+            self.rebind(device);
+        }
+    }
+
+    /// HD atlas bytes and frames in it, `None` without the HD patch.
+    pub fn hd_memory(&self) -> Option<(u64, usize)> {
+        self.hd.as_ref().map(HdCache::memory)
+    }
+
     /// Before the render pass: cull for this view and upload instances + view uniforms.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: View, size: (u32, u32)) {
         let (w, h) = (size.0 as f32 / view.zoom, size.1 as f32 / view.zoom);
         let mut bytes = Vec::new();
         let mut n = 0u32;
+        let (all, all_hd, hd) = (&self.all, &self.all_hd, &mut self.hd);
         let mut put = |ui: Option<bool>| {
-            for i in &self.all {
-                if ui.is_none_or(|u| (i.flags & FLAG_UI != 0) == u) && i.pos[0] < view.x + w && i.pos[0] + i.size[0] > view.x && i.pos[1] < view.y + h && i.pos[1] + i.size[1] > view.y {
-                    i.write(&mut bytes);
+            for (j, i) in all.iter().enumerate() {
+                if ui.is_some_and(|u| (i.flags & FLAG_UI != 0) != u) {
+                    continue;
+                }
+                let seen = |m: f32| i.pos[0] < view.x + w + m && i.pos[0] + i.size[0] > view.x - m && i.pos[1] < view.y + h + m && i.pos[1] + i.size[1] > view.y - m;
+                let shown = seen(0.0);
+                let swap = match (hd.as_mut(), all_hd.get(j)) {
+                    // Just outside the view: load ahead of the scrolling.
+                    (Some(hd), Some(r)) if shown || seen(HD_MARGIN) => hd.swap(i, r),
+                    _ => Swap::Original,
+                };
+                if shown {
+                    match swap {
+                        Swap::Original => i.write(&mut bytes),
+                        Swap::Hd(q) => q.write(&mut bytes),
+                        Swap::Nothing => continue,
+                    }
                     n += 1;
                 }
             }
@@ -2588,6 +2732,12 @@ impl SpriteRenderer {
         }
         for x in [self.srgb_target as u32, self.smooth_shadows as u32, 0, 0] {
             u.extend_from_slice(&x.to_le_bytes());
+        }
+        let team = self.hd.as_ref().map_or(PLAYER_COLORS, |hd| hd.team_colors);
+        for [r, g, b] in team {
+            for f in [r, g, b, 255] {
+                u.extend_from_slice(&(f as f32 / 255.0).to_le_bytes());
+            }
         }
         queue.write_buffer(&self.uniforms, 0, &u);
     }
@@ -2623,10 +2773,13 @@ struct View {
     smooth_shadow: u32, // optional effect: smooth shadows
     _p1: u32,
     _p2: u32,
+    team: array<vec4<f32>, 8>, // HD sprites' team colours
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var atlas: texture_2d_array<u32>;
 @group(0) @binding(2) var pal: texture_2d<f32>;
+@group(0) @binding(3) var hd: texture_2d_array<f32>;
+@group(0) @binding(4) var hd_sampler: sampler;
 
 struct Out {
     @builtin(position) pos: vec4<f32>,
@@ -2636,6 +2789,7 @@ struct Out {
     @location(3) @interpolate(flat) row: u32,
     @location(4) @interpolate(flat) flags: u32,
     @location(5) @interpolate(flat) texscale: f32,
+    @location(6) @interpolate(flat) extent: vec2<f32>, // the drawn texels
 };
 
 @vertex
@@ -2656,6 +2810,7 @@ fn vs(
     let tw = f32(flags >> 20u);
     o.texscale = tw / max(size.x, 1.0);
     o.local = corner * size * o.texscale;
+    o.extent = size * o.texscale;
     o.origin = origin;
     o.layer = layer;
     o.row = row;
@@ -2669,6 +2824,9 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     // Texel under the pixel's top-left corner: ZoomBob steps the source by whole texels per
     // destination pixel (2 for half-scale images), starting at texel 0.
     let step = vec2<f32>(dpdx(i.local.x), dpdy(i.local.y));
+    if ((i.flags & 4u) != 0u) {
+        return hd_sprite(i, abs(step));
+    }
     let at = floor(i.local - 0.5 * step + vec2<f32>(1e-3));
     let t = vec2<i32>(clamp(i32(at.x), 0, w - 1), max(i32(at.y), 0));
     let o = vec2<i32>(i32(i.origin & 0xffffu), i32(i.origin >> 16u));
@@ -2700,10 +2858,15 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     if (c.a <= 0.0) {
         discard;
     }
+    return shade(c.rgb, c.a, i.flags);
+}
+
+// Fog and the target's encoding, premultiplied.
+fn shade(color: vec3<f32>, alpha: f32, flags: u32) -> vec4<f32> {
     // Fog (sub_2F6FD80, release rel 0x663f50): above 230 the palette is used as is, otherwise
     // every 565 channel becomes (c * fog) >> 8. (fog <= 0 would give white; never drawn.)
-    let fog = (i.flags >> 12u) & 255u;
-    var rgb = c.rgb;
+    let fog = (flags >> 12u) & 255u;
+    var rgb = color;
     if (fog <= 230u) {
         let raw = vec3<u32>(round(rgb * 255.0));
         let c565 = vec3<u32>(raw.r >> 3u, raw.g >> 2u, raw.b >> 3u);
@@ -2714,7 +2877,49 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     if (view.srgb != 0u) {
         rgb = to_linear(rgb);
     }
-    return vec4<f32>(rgb * c.a, c.a);
+    return vec4<f32>(rgb * alpha, alpha);
+}
+
+// One bilinear sample of an HD frame at `p` (texels within the drawn part), team tinted,
+// premultiplied.
+fn hd_tap(i: Out, p: vec2<f32>) -> vec4<f32> {
+    // Half a texel in from the edges: the neighbours in the sheet belong to other frames.
+    let at = clamp(p, vec2<f32>(0.5), max(i.extent - vec2<f32>(0.5), vec2<f32>(0.5)));
+    let o = vec2<f32>(f32(i.origin & 0xffffu), f32(i.origin >> 16u));
+    var c = textureSampleLevel(hd, hd_sampler, (o + at) / 4096.0, i32(i.layer & 0xffffu), 0.0);
+    if ((i.flags & 1u) != 0u) {
+        // The mask frame's red is the weight of the player colour (the patch multiplies).
+        let mo = vec2<f32>(f32(i.row & 0xffffu), f32(i.row >> 16u));
+        let m = textureSampleLevel(hd, hd_sampler, (mo + at) / 4096.0, i32(i.layer >> 16u) - 1, 0.0).r;
+        c = vec4<f32>(c.rgb * mix(vec3<f32>(1.0), view.team[(i.flags >> 8u) & 7u].rgb, m), c.a);
+    }
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+
+// `step`: texels per screen pixel.
+fn hd_sprite(i: Out, step: vec2<f32>) -> vec4<f32> {
+    var c: vec4<f32>;
+    if (max(step.x, step.y) > 1.05) {
+        // Minified (zoomed out): average over the pixel's footprint (there are no mipmaps).
+        let d = step * 0.25;
+        c = 0.25 * (hd_tap(i, i.local - d) + hd_tap(i, i.local + d)
+            + hd_tap(i, i.local + vec2<f32>(d.x, -d.y)) + hd_tap(i, i.local + vec2<f32>(-d.x, d.y)));
+    } else {
+        c = hd_tap(i, i.local);
+    }
+    // The art's "transparent" parts are a faint haze (the patch cuts at 0.1 too).
+    if (c.a < 0.1) {
+        discard;
+    }
+    let color = c.rgb / c.a;
+    var alpha = c.a;
+    // Shadows (translucent black) as the patch blends them, on the stored values: 50 % halves the
+    // ground's bytes, as dark as the dither looks. A plain blend into an sRGB target is in linear
+    // light and leaves them faint.
+    if (view.srgb != 0u && max(color.r, max(color.g, color.b)) < 0.05) {
+        alpha = 1.0 - to_linear(vec3<f32>(1.0 - alpha)).r;
+    }
+    return shade(color, alpha, i.flags);
 }
 
 fn to_linear(c: vec3<f32>) -> vec3<f32> {

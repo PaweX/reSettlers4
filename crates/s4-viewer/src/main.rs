@@ -189,6 +189,7 @@ impl ApplicationHandler for App {
             tracing::warn!("GUI panel: {e}");
         }
         self.scene.upload(&mut gpu);
+        self.scene.preload_hd(&mut gpu);
         if self.args.fog {
             self.scene.enable_fog(&mut gpu, fog_centre(&self.args, &self.scene));
         }
@@ -454,6 +455,7 @@ fn main() -> anyhow::Result<()> {
         }
         let mut scene = scene;
         scene.upload(&mut gpu);
+        scene.preload_hd(&mut gpu);
         if args.fog {
             scene.enable_fog(&mut gpu, fog_centre(&args, &scene));
         }

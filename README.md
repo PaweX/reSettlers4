@@ -15,8 +15,49 @@ The repository has two programs, each with its own build:
 | **S4RS** | The game | `crates/` |
 | **S4RS Asset Studio** | A desktop app to browse the game's assets and prepare replacements | `studio/` |
 
+## Changes in this fork
+
+This is a fork of [ballonnetje/set4rust](https://github.com/ballonnetje/set4rust), starting at its
+commit `f11a5c7`. The changes below are only in this fork: the releases and the clone commands
+further down are the original project's. To get them, build from source:
+
+```sh
+git clone https://github.com/open-conche/set4rust.git
+cd set4rust
+cargo run --release -p s4-game
+```
+
+**HD graphics** (optional)
+
+- Get the HD Patch from [settlers4-hd.com](https://settlers4-hd.com) and install it on a Windows
+  installation of the game, then point S4RS at that game folder (see
+  [Get the game data](#get-the-game-data); on Linux or macOS, copy the folder over).
+- With it, buildings, settlers, vehicles, trees and other objects, stone piles and goods, icons and
+  animals are drawn in HD, with the patch's team colours. Without it, or on a graphics card without
+  BC texture support, the game looks as before.
+- Still in the original art: terrain, effects, the interface and the logos.
+
+**Controls**
+
+- W, A, S and D now open the menus they do in the original, instead of scrolling: scroll with the
+  arrow keys or the screen border.
+- Alt+1 to Alt+6 set the game speed to 1x, 2x, 3x, 4x, 5x and 10x (not in network games).
+- `.` and `,` step through the eye catchers in build mode.
+- You can zoom in to 6x, twice the original's limit.
+
+**Fixes**
+
+- P can unpause a paused game.
+- Random maps, and other maps without a script, can be won and lost.
+- The land percentages no longer drift. This changes the game's state, so everyone in a network
+  game needs the same build.
+- Finished music tracks and sounds no longer keep a processor core busy (a patched copy of `kira`
+  is in `vendor/kira`).
+- The building dialog shows the settlers inside only for residences.
+
 ## Contents
 
+- [Changes in this fork](#changes-in-this-fork)
 - [What works](#what-works)
 - [Get the game data](#get-the-game-data)
 - [Install a build](#install-a-build)

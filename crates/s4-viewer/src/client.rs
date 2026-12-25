@@ -214,11 +214,12 @@ pub fn minimap_order_node(gpu: &Gpu, view: View, (u, v): (i32, i32), size: usize
 
 /// `CStateGame` +0x4c limits (0x5198e0 / 0x519870) and the step of one unit.
 pub const ZOOM_MIN: i32 = 0xe0000;
-pub const ZOOM_MAX: i32 = 0x480000;
+/// [ours] 144 px per node column (6x), twice the original's 0x480000: large and HiDPI screens.
+pub const ZOOM_MAX: i32 = 0x900000;
 pub const ZOOM_STEP: i32 = 20000;
 
 /// 0x519870 (`units` > 0: in) / 0x5198e0 (`units` < 0: out): +0x4c ± 20000 per unit, kept in
-/// 0xe0000..=0x480000; the camera scaled by new / old zoom (doubles, truncated), then clamped
+/// [`ZOOM_MIN`]..=[`ZOOM_MAX`]; the camera scaled by new / old zoom (doubles, truncated), then clamped
 /// and the zoom slider moved (0x5199a0 → 0x519a70, GUI event 0x25d).
 pub fn zoom_view(gpu: &mut Gpu, view: View, units: i32, size: usize) -> View {
     let old = camera_zoom(gpu, view);
@@ -235,7 +236,9 @@ pub fn zoom_view(gpu: &mut Gpu, view: View, units: i32, size: usize) -> View {
 
 /// 0x5199a0's slider value: `(+0x4c − 0xe0000) · 100 / 3801088` (doubles, truncated).
 pub fn slider_of_zoom(z: i32) -> u32 {
-    ((z - ZOOM_MIN) as u32 as f64 * 100.0 / 3801088.0) as u32
+    // The scale stays the original's (100 = 72 px), which the tutorials' levels refer to; closer
+    // than that the knob stays at the end.
+    (((z - ZOOM_MIN) as u32 as f64 * 100.0 / 3801088.0) as u32).min(100)
 }
 
 /// `EventManagement` case 0x12's zoom for slider value `v`.

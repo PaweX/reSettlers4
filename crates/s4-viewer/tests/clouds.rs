@@ -7,6 +7,14 @@ use s4_viewer::scene::Scene;
 
 const SIZE: (u32, u32) = (640, 480);
 
+/// The map with the original art: HD sprites have partly transparent rims, which take the shading
+/// of the ground behind them.
+fn load() -> Scene {
+    let mut scene = Scene::load(Some("Campaign/roman02"), true, false).unwrap();
+    scene.sprites.as_mut().unwrap().original_art();
+    scene
+}
+
 /// How many pixels of `a` are brighter and how many darker than in `b`.
 fn compare(a: &[u8], b: &[u8]) -> (usize, usize) {
     let lum = |p: &[u8]| p[..3].iter().map(|&c| c as i32).sum::<i32>();
@@ -33,7 +41,7 @@ fn clouds_shade_the_world() {
     if !s4_formats::game_dir().join("Map").exists() {
         return;
     }
-    let mut scene = Scene::load(Some("Campaign/roman02"), true, false).unwrap();
+    let mut scene = load();
     let mut gpu = Gpu::headless(SIZE.0, SIZE.1).unwrap();
     scene.upload(&mut gpu);
     let c = scene.centre();
@@ -84,7 +92,7 @@ fn clouds_leave_the_build_marks_alone() {
     if !s4_formats::game_dir().join("Map").exists() {
         return;
     }
-    let mut scene = Scene::load(Some("Campaign/roman02"), true, false).unwrap();
+    let mut scene = load();
     let mut gpu = Gpu::headless(SIZE.0, SIZE.1).unwrap();
     scene.upload(&mut gpu);
     let c = scene.centre();
@@ -118,7 +126,7 @@ fn the_sea_is_shaded_less_than_the_land() {
     if !s4_formats::game_dir().join("Map").exists() {
         return;
     }
-    let mut scene = Scene::load(Some("Campaign/roman02"), true, false).unwrap();
+    let mut scene = load();
     let mut gpu = Gpu::headless(SIZE.0, SIZE.1).unwrap();
     scene.upload(&mut gpu);
     let (w, h) = (scene.mesh.width, scene.mesh.height);
@@ -182,7 +190,7 @@ fn clouds_hold_their_shape_as_they_travel() {
     if !s4_formats::game_dir().join("Map").exists() {
         return;
     }
-    let mut scene = Scene::load(Some("Campaign/roman02"), true, false).unwrap();
+    let mut scene = load();
     let mut gpu = Gpu::headless(SIZE.0, SIZE.1).unwrap();
     scene.upload(&mut gpu);
     let c = scene.centre();
@@ -225,7 +233,7 @@ fn clouds_lie_on_the_height_of_the_land() {
     if !s4_formats::game_dir().join("Map").exists() {
         return;
     }
-    let mut scene = Scene::load(Some("Campaign/roman02"), true, false).unwrap();
+    let mut scene = load();
     let mut gpu = Gpu::headless(SIZE.0, SIZE.1).unwrap();
     scene.upload(&mut gpu);
     let c = scene.centre();
