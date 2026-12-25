@@ -21,7 +21,9 @@
 //! * Migration: a save of version [`OLDEST_MIGRATED`]..[`VERSION`] is read in its own layout (the
 //!   body's types made generic over the changed part, an old mirror type for it) and converted
 //!   (`From`), the new fields at their defaults; the world hash must still match. Version 30
-//!   (2026-10-24) added `GameSetup::out`; 29 is read through [`GameSetupV29`].
+//!   (2026-10-24) added `GameSetup::out`; 29 is read through [`GameSetupV29`]. Version 31
+//!   (2026-12-25) dropped the game speed from [`ClientState`]; 29 and 30 are read through
+//!   [`ClientStateV30`].
 //! * Version 3 (2026-10-21) added the header's world hash; version-2 saves (made before the
 //!   magic, animals, alliances, trading and donkey data were saved) are refused. Version 5
 //!   (2026-10-22): the game setup (controls, game type), the statistic's strength maxima and
@@ -39,8 +41,8 @@ use crate::commands::Stamped;
 
 pub const MAGIC: &str = "s4rs-save";
 /// Bumped whenever a saved type changes (see the module doc).
-pub const VERSION: u32 = 30;
-/// The oldest version still read: its body is read in its own layout and migrated ([`read`]).
+pub const VERSION: u32 = 31;
+/// The oldest version still read: older layouts are read as they are and migrated ([`read`]).
 pub const OLDEST_MIGRATED: u32 = 29;
 /// Thumbnail size (RGB) in the header.
 pub const THUMB: (u32, u32) = (160, 120);
@@ -54,7 +56,7 @@ pub struct Header {
     pub name: String,
     /// Seconds since the Unix epoch.
     pub saved_at: u64,
-    /// The map file and its hash (`s4_net::map_hash`).
+    /// The map (`s4_viewer::scene::saved_map_name`) and its file's hash (`s4_net::map_hash`).
     pub map: String,
     pub map_hash: u64,
     pub tick: u32,
@@ -120,7 +122,6 @@ pub struct ClientState {
     pub view: (f32, f32, f32),
     pub local: u8,
     pub campaign: Option<(u8, u32)>,
-    pub speed: u32,
     /// The session's `Logo\Current` pictures, per slot (`CUserLogoChunk` 0x4c4a10 saves the
     /// composed `Gfx\1.*` files and 0x4c4790 writes them back at load: the flags show the saved
     /// game's logos). Empty for saves without them.
@@ -128,6 +129,24 @@ pub struct ClientState {
     /// A network save: the lockstep's own part (s4-net `Lockstep::own_pending`), so the game
     /// restarts with the commands that were in flight.
     pub net: Option<NetResume>,
+}
+
+/// [`ClientState`] as versions 29 and 30 saved it (with the game speed, which is not restored).
+#[derive(Deserialize)]
+pub struct ClientStateV30 {
+    view: (f32, f32, f32),
+    local: u8,
+    campaign: Option<(u8, u32)>,
+    #[allow(dead_code)]
+    speed: u32,
+    logos: Vec<Option<Vec<u8>>>,
+    net: Option<NetResume>,
+}
+
+impl From<ClientStateV30> for ClientState {
+    fn from(o: ClientStateV30) -> Self {
+        ClientState { view: o.view, local: o.local, campaign: o.campaign, logos: o.logos, net: o.net }
+    }
 }
 
 /// The local player's lockstep state in a network save.
@@ -367,16 +386,17 @@ struct BodyRef<'a> {
     client: ClientState,
 }
 
+/// `S` and `C` are the layouts of the game setup and the client state in the save's version.
 #[derive(Deserialize)]
-struct BodyOwned<S = s4_sim::world::GameSetup> {
+struct BodyOwned<S = s4_sim::world::GameSetup, C = ClientState> {
     world: WorldOwned<S>,
     script: Option<ScriptState>,
     host: HostState,
     commands: Vec<SavedCommand>,
-    client: ClientState,
+    client: C,
 }
 
-impl<S: Into<s4_sim::world::GameSetup>> BodyOwned<S> {
+impl<S: Into<s4_sim::world::GameSetup>, C: Into<ClientState>> BodyOwned<S, C> {
     /// The body in the current layout.
     fn migrate(self) -> BodyOwned {
         let w = self.world;
@@ -414,7 +434,7 @@ impl<S: Into<s4_sim::world::GameSetup>> BodyOwned<S> {
             script: self.script,
             host: self.host,
             commands: self.commands,
-            client: self.client,
+            client: self.client.into(),
         }
     }
 }
@@ -455,7 +475,7 @@ pub fn write(path: &Path, s: SaveInput<'_>) -> Result<Header> {
         version: VERSION,
         name: s.name.into(),
         saved_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-        map: s.map.to_string_lossy().into_owned(),
+        map: s4_viewer::scene::saved_map_name(s.map),
         map_hash: s4_net::map_hash(s.map).unwrap_or(0),
         tick: w.tick,
         rules: rules_fingerprint(&w.rules),
@@ -589,7 +609,8 @@ pub fn read(path: &Path, rules: Rules) -> Result<Loaded> {
     let unreadable = || format!("{}: unreadable (made by an incompatible build)", path.display());
     // A save of an older version is read in its own layout and migrated.
     let b: BodyOwned = match header.version {
-        29 => bincode::deserialize_from::<_, BodyOwned<GameSetupV29>>(&mut rest).with_context(unreadable)?.migrate(),
+        29 => bincode::deserialize_from::<_, BodyOwned<GameSetupV29, ClientStateV30>>(&mut rest).with_context(unreadable)?.migrate(),
+        30 => bincode::deserialize_from::<_, BodyOwned<s4_sim::world::GameSetup, ClientStateV30>>(&mut rest).with_context(unreadable)?.migrate(),
         _ => bincode::deserialize_from(&mut rest).with_context(unreadable)?,
     };
     if !rest.is_empty() {

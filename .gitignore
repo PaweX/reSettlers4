@@ -17,3 +17,4 @@ target-*/
 *.bik
 S4_Main.exe
 S4_MainR.pdb
+build_release.bat

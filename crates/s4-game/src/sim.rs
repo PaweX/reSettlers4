@@ -150,7 +150,7 @@ pub struct SimHandle {
     pub tutorial: crate::tutorial::Shared,
     /// The local player: 1 in single player, the lobby's id in a network game.
     pub local: u8,
-    /// The client state of a loaded savegame (camera, campaign mission, speed).
+    /// The client state of a loaded savegame (camera, campaign mission).
     pub loaded: Option<crate::save::ClientState>,
     /// Chat lines that arrived ([`NET_CHAT`]): (sender, recipients mask, text).
     chats: Receiver<(u8, u32, String)>,
@@ -238,7 +238,7 @@ fn load_world(setup: &SimSetup, path: &std::path::Path) -> anyhow::Result<(World
     crate::save::note_rules(&rules);
     s4_viewer::building_dialog::warm();
     let l = crate::save::read(path, rules)?;
-    let map = std::path::PathBuf::from(&l.header.map);
+    let map = s4_viewer::scene::resolve_map(&l.header.map);
     let local = l.client.local.max(1);
     let race = l.world.players.get(local as usize).and_then(|p| p.as_ref()).map_or(0, |p| p.race as i32);
     let players = l.world.players.iter().skip(1).filter(|p| p.is_some()).count() as i32;
@@ -1000,7 +1000,7 @@ mod tests {
         }
         assert_eq!(a.step(300), 300);
         let file = std::env::temp_dir().join(format!("s4rs-test-save-{}.s4rs", std::process::id()));
-        let client = crate::save::ClientState { view: (1.0, 2.0, 1.0), local: 1, campaign: Some((1, 1)), speed: 2, logos: vec![None, Some(vec![1, 2, 3]), None, None, None, None, None, None], net: None };
+        let client = crate::save::ClientState { view: (1.0, 2.0, 1.0), local: 1, campaign: Some((1, 1)), logos: vec![None, Some(vec![1, 2, 3]), None, None, None, None, None, None], net: None };
         let h = a.save(&file, "test", client.clone(), vec![7; 30]).unwrap();
         assert_eq!(crate::save::read_header(&file).unwrap().thumb, vec![7; 30]);
         assert_eq!(h.tick, 300);

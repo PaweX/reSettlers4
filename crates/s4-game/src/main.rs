@@ -1214,7 +1214,7 @@ fn headless(a: &Args) -> anyhow::Result<()> {
             if let Some(menu::MenuAction::Save(name)) = save_menu.events(&mut gpu, &std::mem::take(&mut menu_events))
                 && let Some(path) = menu::file_for(&name)
             {
-                let client = save::ClientState { view: (view.x, view.y, view.zoom), local: sim.local, campaign: None, speed: 1, logos: Vec::new(), net: None };
+                let client = save::ClientState { view: (view.x, view.y, view.zoom), local: sim.local, campaign: None, logos: Vec::new(), net: None };
                 let (w, h) = gpu.size();
                 let thumb = capture_game(&mut gpu, view).map(|rgba| save::thumbnail(&rgba, w, h)).unwrap_or_default();
                 match sim.save(&path, &name, client, thumb) {
@@ -2317,13 +2317,10 @@ impl Game {
         chat_names(gpu, &sim, &map_path);
         let ui_names = gpu.ui.as_ref().map(|u| u.state.page_info.chat.names.clone());
         let mut view = view_on(&scene, args.at, gpu.size(), sim.local);
-        let mut speed = speed;
         let mut campaign = None;
         if let Some(c) = &sim.loaded {
             view = View { x: c.view.0, y: c.view.1, zoom: c.view.2 };
             campaign = c.campaign;
-            speed = c.speed.max(1);
-            sim.set_speed(speed);
         }
         client::zoom_slider_start(gpu, view);
         let first = sim.snapshot();
@@ -2463,7 +2460,7 @@ impl Game {
 
     /// The game's state for a savegame.
     fn client_state(&self) -> save::ClientState {
-        save::ClientState { view: (self.cam.view().x, self.cam.view().y, self.cam.view().zoom), local: self.sim.local, campaign: self.campaign, speed: self.speed, logos: self.logos.to_vec(), net: None }
+        save::ClientState { view: (self.cam.view().x, self.cam.view().y, self.cam.view().zoom), local: self.sim.local, campaign: self.campaign, logos: self.logos.to_vec(), net: None }
     }
 
     /// The GUI's wheel events (code 10 to the dialog under the cursor): the message window and
