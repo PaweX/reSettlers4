@@ -1,4 +1,4 @@
-# S4RS
+# reSettlers4
 
 A rewrite of **The Settlers IV (History Edition)** in Rust, for Windows, Linux and macOS: a
 deterministic simulation, a modern GPU renderer (`wgpu`), `kira` audio, Lua mission scripts through
@@ -15,15 +15,17 @@ The repository has two programs, each with its own build:
 | **S4RS** | The game | `crates/` |
 | **S4RS Asset Studio** | A desktop app to browse the game's assets and prepare replacements | `studio/` |
 
-## Changes in this fork
+## Changes from the original project
 
-This is a fork of [ballonnetje/set4rust](https://github.com/ballonnetje/set4rust), starting at its
-commit `f11a5c7`. The changes below are only in this fork: the releases and the clone commands
-further down are the original project's. To get them, build from source:
+This repository is based on [ballonnetje/set4rust](https://github.com/ballonnetje/set4rust) at its
+commit `f11a5c7`. It also includes changes from the
+[open-conche/set4rust](https://github.com/open-conche/set4rust) fork. The releases and the clone
+commands further down are the original project's and do not contain these changes. To get them,
+build from source:
 
 ```sh
-git clone https://github.com/open-conche/set4rust.git
-cd set4rust
+git clone --branch beta https://github.com/PaweX/resettlers4.git
+cd resettlers4
 cargo run --release -p s4-game
 ```
 
@@ -39,14 +41,16 @@ cargo run --release -p s4-game
 
 **Controls**
 
-- W, A, S and D now open the menus they do in the original, instead of scrolling: scroll with the
+- W, A, S and D open the menus they do in the original, instead of scrolling: scroll with the
   arrow keys or the screen border.
+- F9 or F12 skips one minute of game time (not in network games or while paused).
 - Alt+1 to Alt+6 set the game speed to 1x, 2x, 3x, 4x, 5x and 10x (not in network games).
 - `.` and `,` step through the eye catchers in build mode.
 - You can zoom in to 6x, twice the original's limit.
 
 **Fixes**
 
+- Units that board a ferry or a foundation cart now disappear from the map while on board.
 - P can unpause a paused game.
 - Random maps, and other maps without a script, can be won and lost.
 - The land percentages no longer drift. This changes the game's state, so everyone in a network
@@ -55,9 +59,18 @@ cargo run --release -p s4-game
   is in `vendor/kira`).
 - The building dialog shows the settlers inside only for residences.
 
+**Savegames**
+
+- The game speed is not saved.
+- Map paths are saved relative to the `Map` folder.
+
+**Windows on ARM**
+
+- Packaging, CI and build instructions: see [BUILDING-windows-arm64.md](BUILDING-windows-arm64.md).
+
 ## Contents
 
-- [Changes in this fork](#changes-in-this-fork)
+- [Changes from the original project](#changes-from-the-original-project)
 - [What works](#what-works)
 - [Get the game data](#get-the-game-data)
 - [Install a build](#install-a-build)
