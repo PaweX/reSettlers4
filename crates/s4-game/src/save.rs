@@ -632,6 +632,11 @@ pub fn read(path: &Path, rules: Rules) -> Result<Loaded> {
     if stale != 0 {
         tracing::info!("{}: dropped {stale} roles of destroyed buildings", path.display());
     }
+    // Saves of builds that counted water claims as territory.
+    let before = world.tiling.owner_nodes;
+    if world.tiling.recount_owner_nodes(&world.layers.ground) {
+        tracing::info!("{}: territory recounted, nodes per player {before:?} -> {:?}", path.display(), world.tiling.owner_nodes);
+    }
     Ok(Loaded { header, world, script: b.script, host: b.host, commands, client: b.client })
 }
 

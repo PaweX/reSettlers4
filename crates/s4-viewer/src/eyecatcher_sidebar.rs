@@ -22,6 +22,20 @@ use crate::guistate::GuiState;
 pub const DIALOG: usize = 52;
 /// The town page's toggle that opens it (0x224).
 pub const TOGGLE: (usize, u16) = (12, 0x224);
+/// The eye catchers' building types (`EYECATCHER01..=12`).
+pub const KINDS: std::ops::RangeInclusive<u8> = 0x40..=0x4b;
+
+/// The eye catcher `step` places after `current` (-1: before), wrapping around the twelve types;
+/// anything that is not an eye catcher starts the cycle at the first (forward) or last (back).
+pub fn cycle(current: Option<u8>, step: i8) -> u8 {
+    let (first, last) = (*KINDS.start(), *KINDS.end());
+    match current.filter(|t| KINDS.contains(t)) {
+        Some(t) if step < 0 => if t == first { last } else { t - 1 },
+        Some(t) => if t == last { first } else { t + 1 },
+        None if step < 0 => last,
+        None => first,
+    }
+}
 
 /// (type, count link, "+n" link) as 0x46e880 writes them.
 const COUNTS: [(u8, u16, u16); 12] = [
@@ -96,5 +110,23 @@ pub fn costs(st: &mut GuiState, rows: &[Row; 12], hovered: Option<u16>) {
     let (b, s, g) = row.map_or((0, 0, 0), |r| (r.costs.0 as i32, r.costs.1 as i32, r.costs.2 as i32));
     for (l, v) in COST_LINKS.iter().zip([b, s, g]) {
         st.texts.insert((DIALOG, *l), (v as u32).to_string());
+    }
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::cycle;
+
+    #[test]
+    fn cycles_through_the_twelve_types_and_wraps() {
+        assert_eq!(cycle(None, 1), 0x40);
+        assert_eq!(cycle(None, -1), 0x4b);
+        assert_eq!(cycle(Some(0x40), 1), 0x41);
+        assert_eq!(cycle(Some(0x4b), 1), 0x40);
+        assert_eq!(cycle(Some(0x40), -1), 0x4b);
+        assert_eq!(cycle(Some(0x45), -1), 0x44);
+        // A woodcutter in build mode is not an eye catcher: the cycle starts over.
+        assert_eq!(cycle(Some(1), 1), 0x40);
+        assert_eq!(cycle(Some(1), -1), 0x4b);
     }
 }

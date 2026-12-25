@@ -61,3 +61,24 @@ fn residence_free_beds_count_down() {
     eprintln!("residence at {x},{y}: beds {beds}, shown {seen:?}");
     assert_eq!(seen, (0..=beds).rev().collect::<Vec<_>>(), "one bed fewer per settler, from {beds} to 0");
 }
+
+/// D15 is shared: the "settlers in the house" icon (473) and number (472) show for the three
+/// residences only (procedure init 0x470c00), also when one dialog follows the other.
+#[test]
+fn settlers_in_the_house_only_for_residences() {
+    let Ok(set) = s4_formats::gui::GuiSet::open(s4_formats::game_dir().join("Menu/GUISetVikings.dat")) else { return };
+    let mut st = s4_viewer::guistate::GuiState::new(set);
+    st.open(15, &mut Vec::new());
+    // Residences, the healer (27), then a residence again.
+    for kind in [40u8, 27, 41, 27, 42] {
+        let mut infos = Infos::default();
+        infos.obj[0][8] = kind;
+        infos.obj[0][9] = 1;
+        s4_viewer::building_dialog::update(0, &infos, &mut st, &|_| String::new());
+        for link in [472, 473] {
+            let i = st.index_of(15, link).unwrap();
+            let hidden = st.effects.get(&(15, i)).copied().unwrap_or(0) & 8 != 0;
+            assert_eq!(hidden, !(40..=42).contains(&kind), "type {kind}, link {link}");
+        }
+    }
+}

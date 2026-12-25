@@ -1157,7 +1157,13 @@ pub fn update(code: usize, infos: &Infos, st: &mut GuiState, strings: &dyn Fn(u3
             ui.name(467, i(9), i(8));
             ui.counts((468, 469), i(0x10), i(0xf), i(0xf));
             ui.visible(471, infos.b(0, 0xa) != 0);
-            if matches!(infos.b(0, 8), 40..=42) {
+            // The "settlers in the house" icon: residences only (the procedure's init, 0x470c00;
+            // this dialog is also the healer's, the lookout tower's, the eye catchers'...). The
+            // number with it: our texts outlive the dialog.
+            let residence = matches!(infos.b(0, 8), 40..=42);
+            ui.visible(473, residence);
+            ui.visible(472, residence);
+            if residence {
                 ui.text(472, infos.b(0, 0x13).to_string());
             }
         }
