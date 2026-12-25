@@ -150,7 +150,7 @@ pub struct SimHandle {
     pub tutorial: crate::tutorial::Shared,
     /// The local player: 1 in single player, the lobby's id in a network game.
     pub local: u8,
-    /// The client state of a loaded savegame (camera, campaign mission, speed).
+    /// The client state of a loaded savegame (camera, campaign mission).
     pub loaded: Option<crate::save::ClientState>,
     /// Chat lines that arrived ([`NET_CHAT`]): (sender, recipients mask, text).
     chats: Receiver<(u8, u32, String)>,
@@ -1000,7 +1000,7 @@ mod tests {
         }
         assert_eq!(a.step(300), 300);
         let file = std::env::temp_dir().join(format!("s4rs-test-save-{}.s4rs", std::process::id()));
-        let client = crate::save::ClientState { view: (1.0, 2.0, 1.0), local: 1, campaign: Some((1, 1)), speed: 2, logos: vec![None, Some(vec![1, 2, 3]), None, None, None, None, None, None], net: None };
+        let client = crate::save::ClientState { view: (1.0, 2.0, 1.0), local: 1, campaign: Some((1, 1)), logos: vec![None, Some(vec![1, 2, 3]), None, None, None, None, None, None], net: None };
         let h = a.save(&file, "test", client.clone(), vec![7; 30]).unwrap();
         assert_eq!(crate::save::read_header(&file).unwrap().thumb, vec![7; 30]);
         assert_eq!(h.tick, 300);
