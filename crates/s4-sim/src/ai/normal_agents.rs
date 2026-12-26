@@ -890,14 +890,14 @@ fn store_garrisons(world: &mut World, p: u8, s: u8, last: u32, garrisons: &[(u16
     }
 }
 
-/// How far a manned military building lifts the fog of war (small tower, large tower, castle),
-/// as in `CFogging::CalculateDynamicLayer`.
+/// How far a manned military building (small tower, large tower, castle) lifts the fog of war.
 fn tower_sight(kind: u16) -> i32 {
-    match kind {
-        46 => 35,
-        47 => 40,
-        _ => 45,
-    }
+    use crate::fog::{CASTLE_SIGHT, LARGE_TOWER_SIGHT, SMALL_TOWER_SIGHT};
+    i32::from(match kind {
+        46 => SMALL_TOWER_SIGHT,
+        47 => LARGE_TOWER_SIGHT,
+        _ => CASTLE_SIGHT,
+    })
 }
 
 /// Whether at least one enemy warrior is within `radius` of `(x, y)`. Unlike

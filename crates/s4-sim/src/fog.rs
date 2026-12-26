@@ -49,6 +49,11 @@ pub fn player_bit(player: u8) -> u32 {
     1u32.checked_shl(player as u32).unwrap_or(0) >> 1
 }
 
+/// How far a manned small tower, large tower and castle lift the fog of war.
+pub const SMALL_TOWER_SIGHT: u8 = 35;
+pub const LARGE_TOWER_SIGHT: u8 = 40;
+pub const CASTLE_SIGHT: u8 = 45;
+
 /// `SFogSpotInfo`: a spot kept visible (radius 35) until `until` (tick).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -494,9 +499,9 @@ impl Fogging {
                         ObjType::Building => match e.kind {
                             31 | 32 => 20,
                             45 => 45,
-                            46 if crate::buildings::have_inhabitant(world, i as u16) => 35,
-                            47 if crate::buildings::have_inhabitant(world, i as u16) => 40,
-                            48 if crate::buildings::have_inhabitant(world, i as u16) => 45,
+                            46 if crate::buildings::have_inhabitant(world, i as u16) => SMALL_TOWER_SIGHT,
+                            47 if crate::buildings::have_inhabitant(world, i as u16) => LARGE_TOWER_SIGHT,
+                            48 if crate::buildings::have_inhabitant(world, i as u16) => CASTLE_SIGHT,
                             _ => 0,
                         },
                         _ => 0,
