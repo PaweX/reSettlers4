@@ -318,8 +318,14 @@ pub fn pioneers(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     0
 }
 
-// ---- gardeners (clearing Dark Tribe land on own/allied territory) -------------------------
+// ---- gardeners (defence against the Dark Tribe, clearing its land) -------------------------
 const GARDENER: u16 = 50;
+/// Dark Tribe settler types that must be driven off before any gardening.
+const DARK_SWORDSMAN: u16 = 29;
+const DARK_BOWMAN: u16 = 32;
+const DARK_GARDENER: u16 = 52;
+const SHAMAN: u16 = 54;
+const DARK_UNITS: [u16; 4] = [SHAMAN, DARK_GARDENER, DARK_SWORDSMAN, DARK_BOWMAN];
 const TOOLSMITH: i32 = 21;
 const DARK_TEMPLE: i32 = 50;
 const DARK_FORTRESS: i32 = 51;
@@ -329,14 +335,38 @@ const MAX_GARDENERS: i32 = 30;
 /// How far an escort soldier may be from the gardeners it guards before it is called back.
 const ESCORT_RADIUS: i32 = 8;
 
+/// Gardeners and their escort get new work orders at most this often (ticks).
+const WORK_ORDER_PERIOD: u32 = 300;
+
+/// Agent delay while Dark Tribe units are being fought.
+const THREAT_CHECK_DELAY: u32 = 37;
+
+/// A Dark Tribe unit this close to a gardener is a threat even off the own land.
+const GARDENER_THREAT_RADIUS: i32 = 20;
+
+/// Smallest force sent after Dark Tribe units (when that many soldiers can be found).
+const MIN_STRIKE_FORCE: i32 = 10;
+
+/// Fewer soldiers than this wait at home instead of attacking one by one.
+const MIN_ATTACK_FORCE: usize = 5;
+
+/// Soldiers this close to the foremost one count as gathered.
+const GATHER_RADIUS: i32 = 8;
+
+/// From this distance the force attacks without waiting for the rest.
+const ENGAGE_RADIUS: i32 = 12;
+
+/// An ally is a neighbour when its settlement comes this close (tiles) to an own one.
+const NEIGHBOUR_DISTANCE: i32 = 8;
+
+/// Free carriers (above the reserved minimum) left alone before any gardener is recruited.
+const FREE_CARRIER_RESERVE: i32 = 10;
+
 /// Keep a target for this long (same as `pioneers`'s 0x578) before rotating to the next area.
 const GARDENER_TARGET_HOLD: u32 = 0x578;
 
 /// Consecutive clean checks before recalling and converting gardeners back to carriers.
 const CLEAN_CHECKS_BEFORE_DISMISS: i32 = 5;
-
-/// Maximum distance from own/allied territory before recalling a gardener back to its target.
-const GARDENER_LEASH: i32 = 4;
 
 /// Extra safety buffer outside the Dark Temple / Fortress aura radius (max aura is 24 tiles).
 const AURA_SAFETY_MARGIN: i32 = 4;
@@ -344,8 +374,8 @@ const AURA_SAFETY_MARGIN: i32 = 4;
 /// Sleep delay on maps with neither a Dark Tribe player nor any dark land (cost 1).
 const IDLE_NO_DARK_DELAY: u32 = 10_000;
 
-/// Sleep delay when Dark Tribe is present on the map, but no own/allied land is dark.
-const IDLE_CLEAN_DELAY: u32 = 300;
+/// Sleep delay when Dark Tribe is present on the map, but there is nothing to do.
+const IDLE_CLEAN_DELAY: u32 = 100;
 
 /// Maximum gardeners requested per `SetSpecialistWish` batch to avoid draining carriers at once.
 const MAX_RECRUIT_BATCH: i32 = 5;
@@ -353,10 +383,12 @@ const MAX_RECRUIT_BATCH: i32 = 5;
 /// Minimum soldiers kept in a guarding `kind::SQUAD` when borrowing escort soldiers.
 const MIN_SQUAD_KEEP: i32 = 5;
 
-/// Layout of `agent.extra`: `[asleep (-1), clean_checks, group0(x,y,tick), group1(...), group2(...)]`.
+/// Layout of `agent.extra`: `[asleep (-1), clean_checks, last_work_order_tick, under_threat,
+/// group0(x,y,tick), group1(...), group2(...)]`.
 /// Not written to chunk 150: a loaded game starts with none, and a running campaign is recognised
 /// by the members of the gardener reservoir.
-const EXTRA_LEN: usize = 2 + MAX_GARDENER_GROUPS * 3;
+const EXTRA_GROUPS: usize = 4;
+const EXTRA_LEN: usize = EXTRA_GROUPS + MAX_GARDENER_GROUPS * 3;
 
 /// Called on event `0x1d` when a node turns dark: wakes a sleeping gardeners agent if the map
 /// previously had no Dark Tribe or dark land.
@@ -448,27 +480,28 @@ fn in_dark_aura(zones: &[(i32, i32, i32)], x: i32, y: i32) -> bool {
     zones.iter().any(|&(zx, zy, zr)| crate::spiral::grid_distance(x - zx, y - zy) <= zr)
 }
 
-/// True when `(x, y)` is owned by our team or within `max_dist` steps in one of the 6 directions.
-fn near_allied_land(world: &World, p: u8, x: i32, y: i32, max_dist: i32) -> bool {
-    let allies = world.alliances.ally_bits[p.min(8) as usize];
-    let is_ally = |x: i32, y: i32| world.grid.checked_index(x, y).is_some_and(|n| allies & crate::alliances::player_bit(world.tiling.owner_of(n)) != 0);
-    if is_ally(x, y) {
-        return true;
-    }
-    for (dx, dy) in [(1, 0), (1, 1), (0, 1), (-1, 0), (-1, -1), (0, -1)] {
-        for k in 1..=max_dist {
-            if is_ally(x + dx * k, y + dy * k) {
-                return true;
-            }
-        }
-    }
-    false
+/// True when `eco` is the player's and has diggers or builders: a settlement, not just an outpost.
+fn has_active_economy(world: &World, p: u8, eco: u16) -> bool {
+    world.economy.owner(eco) == p && world.economy.get(eco).is_some_and(|e| crate::eco::WORKERS.iter().any(|&k| e.settlers[k as usize] > 0))
 }
 
-/// All 16×16 cells that hold own/allied territory and dark land, sorted safest first.
+/// A walkable dark node on `sector` that the gardeners should clear: own land of a settlement,
+/// outside the auras.
+fn workable(world: &World, p: u8, x: i32, y: i32, sector: u16, zones: &[(i32, i32, i32)]) -> bool {
+    let Some(n) = world.grid.checked_index(x, y) else { return false };
+    let f = world.layers.flags[n];
+    f & 4 != 0
+        && f & 1 == 0
+        && world.tiling.sector_of(n) == sector
+        && world.tiling.owner_of(n) == p
+        && has_active_economy(world, p, world.tiling.eco_sector_of(n))
+        && !in_dark_aura(zones, x, y)
+}
+
+/// All 16×16 cells that hold own territory and dark land, sorted safest first.
 fn collect_dark_cells(world: &World, p: u8) -> Vec<(i32, i32, i32)> {
     let side = (world.grid.size() >> 4) as i32;
-    let allies = world.alliances.ally_bits[p.min(8) as usize] as u8;
+    let own = crate::alliances::player_bit(p) as u8;
     let team = world.alliances.team(p);
     let mut cells = Vec::new();
     for sy in 0..side {
@@ -476,7 +509,7 @@ fn collect_dark_cells(world: &World, p: u8) -> Vec<(i32, i32, i32)> {
             if world.animals.cells.get(sx, sy).dark() == 0 {
                 continue;
             }
-            if world.tiling.owner_bits(sx, sy)[0] & allies == 0 {
+            if world.tiling.owner_bits(sx, sy)[0] & own == 0 {
                 continue;
             }
             let c = world.warmap.cell_strength(sx, sy);
@@ -488,56 +521,53 @@ fn collect_dark_cells(world: &World, p: u8) -> Vec<(i32, i32, i32)> {
     cells
 }
 
-/// Finds an unblocked dark node owned by our team on `sector` inside cell `(sx, sy)` outside auras.
+/// Finds a workable dark node inside cell `(sx, sy)`.
 fn pick_dark_node(world: &World, p: u8, sx: i32, sy: i32, sector: u16, zones: &[(i32, i32, i32)]) -> Option<(i32, i32)> {
-    let allies = world.alliances.ally_bits[p.min(8) as usize];
-    let size = world.grid.size() as i32;
     let (x0, y0) = (sx << 4, sy << 4);
-    for y in y0..(y0 + 16).min(size) {
-        for x in x0..(x0 + 16).min(size) {
-            let n = (y * size + x) as usize;
-            let f = world.layers.flags[n];
-            if f & 4 == 0 || f & 1 != 0 {
-                continue;
-            }
-            if world.tiling.sector_of(n) != sector {
-                continue;
-            }
-            if allies & crate::alliances::player_bit(world.tiling.owner_of(n)) == 0 {
-                continue;
-            }
-            if in_dark_aura(zones, x, y) {
-                continue;
-            }
-            return Some((x, y));
-        }
-    }
-    None
+    (y0..y0 + 16).flat_map(|y| (x0..x0 + 16).map(move |x| (x, y))).find(|&(x, y)| workable(world, p, x, y, sector, zones))
 }
 
-/// Whether `(x, y)` still has dark own/allied land on `sector` nearby (within radius 8) and is safe.
+/// Whether there is still a workable dark node within radius 8 of `(x, y)`.
 fn target_still_valid(world: &World, p: u8, x: i32, y: i32, sector: u16, zones: &[(i32, i32, i32)]) -> bool {
-    if in_dark_aura(zones, x, y) {
-        return false;
-    }
-    let allies = world.alliances.ally_bits[p.min(8) as usize];
-    let size = world.grid.size() as i32;
-    for k in 0..=crate::spiral::last(8) {
-        let (nx, ny) = (x + crate::spiral::dx(k), y + crate::spiral::dy(k));
-        if (nx as u32) >= size as u32 || (ny as u32) >= size as u32 {
-            continue;
-        }
-        let n = (ny * size + nx) as usize;
-        if world.layers.flags[n] & 4 != 0
-            && world.layers.flags[n] & 1 == 0
-            && world.tiling.sector_of(n) == sector
-            && allies & crate::alliances::player_bit(world.tiling.owner_of(n)) != 0
-            && !in_dark_aura(zones, nx, ny)
-        {
-            return true;
-        }
-    }
-    false
+    !in_dark_aura(zones, x, y) && (0..=crate::spiral::last(8)).any(|k| workable(world, p, x + crate::spiral::dx(k), y + crate::spiral::dy(k), sector, zones))
+}
+
+/// True when a settlement of `ally` comes within `NEIGHBOUR_DISTANCE` of an own one on `sector`
+/// (the same landmass).
+fn is_neighbour(world: &World, p: u8, ally: u8, sector: u16) -> bool {
+    let side = (world.grid.size() >> 4) as i32;
+    let has = |sx: i32, sy: i32, q: u8| world.tiling.owner_bits(sx, sy)[0] & crate::alliances::player_bit(q) as u8 != 0;
+    let settled = |x: i32, y: i32, q: u8| {
+        world.grid.checked_index(x, y).is_some_and(|n| world.tiling.owner_of(n) == q && world.tiling.sector_of(n) == sector && has_active_economy(world, q, world.tiling.eco_sector_of(n)))
+    };
+    let near_own = |x: i32, y: i32| [(1, 0), (1, 1), (0, 1), (-1, 0), (-1, -1), (0, -1)].iter().any(|&(dx, dy)| (1..=NEIGHBOUR_DISTANCE).any(|k| settled(x + dx * k, y + dy * k, p)));
+    // Only the ally's cells with own land in or next to them need a look at their nodes.
+    (0..side).flat_map(|sy| (0..side).map(move |sx| (sx, sy))).any(|(sx, sy)| {
+        has(sx, sy, ally)
+            && (-1..=1).any(|dy| (-1..=1).any(|dx| has(sx + dx, sy + dy, p)))
+            && (sy << 4..(sy << 4) + 16).any(|y| (sx << 4..(sx << 4) + 16).any(|x| settled(x, y, ally) && near_own(x, y)))
+    })
+}
+
+fn neighbour_allies(world: &World, p: u8, sector: u16) -> Vec<u8> {
+    let team = world.alliances.team(p);
+    (1..=8u8).filter(|&q| q != p && team != 0 && world.alliances.team(q) == team && world.race_of(q) != 3 && is_neighbour(world, p, q, sector)).collect()
+}
+
+/// Whether the sector AI has fighting of its own: an attack under way, or enemy warriors at one
+/// of its military buildings (goal cache 0, the enemy strength in the low 12 bits).
+fn busy_fighting(world: &World, p: u8, s: u8) -> bool {
+    use super::taskforce::{self as tfs, class};
+    let attacking = tfs::list(world, p, s, class::SQUAD)
+        .into_iter()
+        .any(|t| matches!(tfs::kind_of_ref(world, t), super::attack::kind::ATTACKER | super::attack::kind::SUICIDE) && tfs::count(world, t) > 0);
+    let threatened = super::sector::caches(world, p, s).is_some_and(|c| c[super::sector::cache::THREAT].entries().iter().any(|&(_, _, v)| v & 0xfff != 0));
+    attacking || threatened
+}
+
+/// One safe dark node per infected cell of `land`'s settlements on the sector, safest cells first.
+fn dark_targets(world: &World, land: u8, sector: u16, zones: &[(i32, i32, i32)]) -> Vec<(i32, i32)> {
+    collect_dark_cells(world, land).into_iter().filter_map(|(_, sy, sx)| pick_dark_node(world, land, sx, sy, sector, zones)).collect()
 }
 
 /// Sum of available items of `good` on offered piles in eco-sector `eco`.
@@ -568,31 +598,45 @@ fn ensure_gardeners_and_tools(world: &mut World, p: u8, eco: u16, target: i32) {
     }
     let Some(spec_idx) = crate::eco::SPECIALISTS.iter().position(|&k| k == GARDENER) else { return };
     let existing = crate::eco::number_of_settlers(world, p, GARDENER);
-    let pending = world.economy.get(eco).map_or(0, |e| e.specialist_wish[spec_idx] as i32);
-    let missing = (target - existing - pending.max(0)).clamp(0, MAX_RECRUIT_BATCH);
-    if missing <= 0 {
+    let Some(e) = world.economy.get(eco) else { return };
+    let pending = i32::from(e.specialist_wish[spec_idx]).max(0);
+    // Diggers, builders and a comfortable stock of carriers come first.
+    let spare = i32::from(e.settlers[1]) - i32::from(e.carriers_with_job_order) - i32::from(e.min_carrier) - FREE_CARRIER_RESERVE;
+    if spare <= 0 || e.worker_delta.iter().any(|&d| d > 0) {
+        if pending > 0 {
+            super::send(world, 5039, p, ((eco as u32) << 16) | GARDENER as u32, 0);
+        }
+        return;
+    }
+    // Gardeners still to be made; those already wished for are still waiting for their shovels.
+    let wanted = (target - existing).clamp(0, MAX_RECRUIT_BATCH).min(spare);
+    if wanted <= 0 {
         return;
     }
     let tool = world.rules.settler_tool(world.race_of(p), GARDENER);
     if tool != 0 {
         let offered = offered_good(world, eco, tool);
         let ordered = world.economy.get(eco).and_then(|e| e.tools.iter().position(|&g| g == tool).map(|i| i32::from(e.tool_orders[i]))).unwrap_or(0);
-        let need_tools = missing - offered - ordered;
-        if need_tools > 0 {
+        let need_tools = wanted - offered - ordered;
+        // Shovels only from an idle toolsmith, so that no other tool has to wait.
+        let smith_busy = world.economy.get(eco).is_some_and(|e| e.tool_orders.iter().any(|&n| n != 0));
+        if need_tools > 0 && !smith_busy {
             let smith = ready_toolsmith_in_eco(world, p, eco);
             if smith != 0 {
                 super::send(world, 5033, p, ((smith as u32) << 16) | tool as u32, need_tools as u32);
             }
         }
     }
-    super::send(world, 5039, p, ((eco as u32) << 16) | GARDENER as u32, missing as u32);
+    if wanted > pending {
+        super::send(world, 5039, p, ((eco as u32) << 16) | GARDENER as u32, (wanted - pending) as u32);
+    }
 }
 
-/// Soldiers the escort could have: those it has, the free slots and the guarding squads' surplus.
+/// Soldiers the defence force could have: those it has, the free slots and the guarding squads' surplus.
 fn available_escort(world: &World, p: u8, s: u8) -> i32 {
     use super::player::TfRef;
     use super::taskforce::{self as tfs, class};
-    let mut n = tfs::count(world, TfRef::Force(p, s, super::sector::force::GARDENER_ESCORT));
+    let mut n = tfs::count(world, TfRef::Force(p, s, super::sector::force::DARK_DEFENCE));
     n += (2u8..=5).map(|wt| tfs::count(world, TfRef::Slot(p, s, wt))).sum::<i32>();
     for t in tfs::list(world, p, s, class::SQUAD) {
         if tfs::kind_of_ref(world, t) == super::attack::kind::SQUAD {
@@ -621,13 +665,13 @@ fn gardener_spot(world: &World, id: u16) -> Option<(i32, i32)> {
     crate::jobs::core::job(world, id).map(|j| j.gardener.spot).filter(|&(x, y)| x > 0 && y > 0)
 }
 
-/// Top up the gardener escort reservoir (`Force(p, s, GARDENER_ESCORT)`) to at least `desired`
-/// soldiers (2× the active gardeners), drawing from free slots first and then surplus from
-/// guarding squads (`kind::SQUAD`, keeping at least `MIN_SQUAD_KEEP` in each).
-fn fill_gardener_escort(world: &mut World, p: u8, s: u8, desired: i32) {
+/// Top up the reservoir `Force(p, s, DARK_DEFENCE)` to at least `desired` soldiers, drawing from
+/// free slots first and then surplus from guarding squads (`kind::SQUAD`, keeping at least
+/// `MIN_SQUAD_KEEP` in each).
+fn fill_dark_defence(world: &mut World, p: u8, s: u8, desired: i32) {
     use super::player::TfRef;
     use super::taskforce::{self as tfs, class};
-    let escort = TfRef::Force(p, s, super::sector::force::GARDENER_ESCORT);
+    let escort = TfRef::Force(p, s, super::sector::force::DARK_DEFENCE);
     let mut have = tfs::count(world, escort);
     if have >= desired {
         return;
@@ -670,9 +714,69 @@ fn fill_gardener_escort(world: &mut World, p: u8, s: u8, desired: i32) {
     }
 }
 
-fn return_escort_to_slots(world: &mut World, p: u8, s: u8) {
-    let escort = super::player::TfRef::Force(p, s, super::sector::force::GARDENER_ESCORT);
+fn return_defence_to_slots(world: &mut World, p: u8, s: u8) {
+    let escort = super::player::TfRef::Force(p, s, super::sector::force::DARK_DEFENCE);
+    // Those still away (helping an ally, or out with the gardeners) walk home.
+    let (ax, ay) = super::sector::anchor(world, p, s);
+    let home = world.grid.checked_index(ax, ay).map_or(0, |n| world.tiling.eco_sector_of(n));
+    for m in super::taskforce::members(world, escort) {
+        let away = world.entities.by_index(m as u32).is_some_and(|e| world.grid.checked_index(e.x(), e.y()).map_or(0, |n| world.tiling.eco_sector_of(n)) != home);
+        if away {
+            super::taskforce::move_entity(world, m, ax, ay, false);
+        }
+    }
     super::squads::back_to_slots(world, p, s, escort);
+}
+
+/// Hostile Dark Tribe units of `kinds` on the sector that are on or near the land of `land`, or
+/// close to one of `gardeners`. Those still inside their temple's aura are left alone.
+fn dark_threats(world: &World, p: u8, land: u8, sector: u16, kinds: &[u16], gardeners: &[u16], zones: &[(i32, i32, i32)]) -> Vec<(i32, i32)> {
+    let guarded: Vec<_> = gardeners.iter().filter_map(|&m| world.entities.by_index(m as u32).map(|e| (e.x(), e.y()))).collect();
+    let mut threats = Vec::new();
+    for q in 1..=8u8 {
+        if !world.alliances.hostile(p, q) || world.race_of(q) != 3 {
+            continue;
+        }
+        for &kind in kinds {
+            for id in crate::settler_lists::iter(world, q, kind) {
+                let Some(e) = world.entities.by_index(id as u32) else { continue };
+                let (x, y) = (e.x(), e.y());
+                if e.flags & crate::entity::flag::ALIVE_MASK == 0 || e.flags & crate::entity::flag::ON_BOARD != 0 || super::sector::sector_at(world, x, y) != sector {
+                    continue;
+                }
+                let close = super::squads::near_own_land(world, land, x, y) >= 0 || guarded.iter().any(|&(gx, gy)| crate::spiral::grid_distance(x - gx, y - gy) <= GARDENER_THREAT_RADIUS);
+                if close && !in_dark_aura(zones, x, y) {
+                    threats.push((x, y));
+                }
+            }
+        }
+    }
+    threats
+}
+
+/// Sends the whole defence force after the threat nearest to the anchor, as one body: the soldiers
+/// first close up on the foremost one, and too small a force waits at home for more.
+fn strike(world: &mut World, p: u8, s: u8, threats: &[(i32, i32)]) {
+    let r = super::player::TfRef::Force(p, s, super::sector::force::DARK_DEFENCE);
+    let (ax, ay) = super::sector::anchor(world, p, s);
+    let distance = |a: (i32, i32), b: (i32, i32)| crate::spiral::grid_distance(a.0 - b.0, a.1 - b.1);
+    let Some(&target) = threats.iter().min_by_key(|&&t| distance(t, (ax, ay))) else { return };
+    let force: Vec<(u16, (i32, i32))> = super::taskforce::members(world, r).into_iter().filter_map(|m| world.entities.by_index(m as u32).map(|e| (m, (e.x(), e.y())))).collect();
+    let Some(&(_, front)) = force.iter().min_by_key(|&&(_, at)| distance(at, target)) else { return };
+    let engaged = distance(front, target) <= ENGAGE_RADIUS;
+    let gathered = force.iter().filter(|&&(_, at)| distance(at, front) <= GATHER_RADIUS).count();
+    let goal = if engaged {
+        target
+    } else if force.len() < MIN_ATTACK_FORCE {
+        (ax, ay)
+    } else if gathered * 3 < force.len() * 2 {
+        front
+    } else {
+        target
+    };
+    for (m, _) in force {
+        super::taskforce::move_entity(world, m, goal.0, goal.1, true);
+    }
 }
 
 fn load_gardener_extra(world: &World, p: u8, s: u8) -> [i32; EXTRA_LEN] {
@@ -694,14 +798,21 @@ fn store_gardener_extra(world: &mut World, p: u8, s: u8, data: [i32; EXTRA_LEN])
 }
 
 /// `CAIAgentGardeners::Execute(now)` (slot 4, period 100; stub `return 0` in the release exe).
-/// An addition: the computer player clears dark land on its own or allied territory, outside the
-/// Dark Temple / Fortress auras.
+/// An addition: the computer player defends itself against the Dark Tribe and clears dark land
+/// on the own territory of its settlements, outside the Dark Temple / Fortress auras.
 /// * Without a Dark Tribe player and dark land it sleeps `IDLE_NO_DARK_DELAY` ticks at cost 1
 ///   (event 0x1d, a node turned dark, wakes it).
-/// * Gardeners (type 50) go from slot 7 to reservoir 6; more are recruited (5039), with shovels
-///   ordered when missing (5033): 5, 10, 15, 20 or 30 by the number of dark 16×16 cells.
-/// * Reservoir 0 holds two escort soldiers for each gardener; gardeners without them wait at home.
-///   More than 10 active gardeners work in two or three groups.
+/// * While Dark Tribe units are on or near its land, gardeners stay home, none are recruited and
+///   one force of at least `MIN_STRIKE_FORCE` soldiers (two per enemy unit) goes after them.
+/// * With no dark land and no fighting of its own, it helps an ally whose settlement borders its
+///   own on the same landmass: against Dark Tribe units when shamans are among them, else by
+///   clearing the ally's dark land.
+/// * Gardeners (type 50) go from slot 7 to reservoir 6; more are recruited (5039) when carriers
+///   are plentiful and no diggers or builders are wanted, with shovels ordered when missing
+///   (5033): 5, 10, 15, 20 or 30 by the number of dark 16×16 cells.
+/// * Reservoir 0 holds two soldiers for each gardener; gardeners without them wait at home.
+///   More than 10 active gardeners work in two or three groups. New work orders are given at
+///   most every `WORK_ORDER_PERIOD` ticks.
 /// * With nothing left to clear they walk home under escort and, after
 ///   `CLEAN_CHECKS_BEFORE_DISMISS` checks, become carriers again (5039 with a negative amount).
 // TODO: Coordinate with eco/military AI to place towers near the Dark Tribe frontier when dark
@@ -711,7 +822,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     use super::taskforce as tfs;
     let mut extra = load_gardener_extra(world, p, s);
     let r_gar = TfRef::Force(p, s, super::sector::force::GARDENERS);
-    let r_esc = TfRef::Force(p, s, super::sector::force::GARDENER_ESCORT);
+    let r_esc = TfRef::Force(p, s, super::sector::force::DARK_DEFENCE);
     prune_gardeners(world, p, s);
     let campaign = tfs::count(world, r_gar) > 0;
     // Maps without Dark Tribe and dark land: look once, then sleep.
@@ -720,7 +831,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
             return (IDLE_NO_DARK_DELAY << 12) | 1;
         }
         if !has_dark_content(world) {
-            return_escort_to_slots(world, p, s);
+            return_defence_to_slots(world, p, s);
             extra = [0; EXTRA_LEN];
             extra[0] = -1;
             store_gardener_extra(world, p, s, extra);
@@ -733,11 +844,46 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     let anchor_eco = world.grid.checked_index(ax, ay).map_or(0, |n| world.tiling.eco_sector_of(n));
     let owns_eco = anchor_eco != 0 && world.economy.owner(anchor_eco) == p;
     let zones = dark_danger_zones(world, p);
-    // One safe dark node per infected cell of this sector, safest cells first.
-    let safe_targets: Vec<(i32, i32)> = collect_dark_cells(world, p).into_iter().filter_map(|(_, sy, sx)| pick_dark_node(world, p, sx, sy, sector, &zones)).collect();
-    let at_home = |world: &World, x: i32, y: i32| world.grid.checked_index(x, y).is_some_and(|n| world.tiling.eco_sector_of(n) == anchor_eco);
     let wish = crate::eco::SPECIALISTS.iter().position(|&k| k == GARDENER).and_then(|i| world.economy.get(anchor_eco).map(|e| i32::from(e.specialist_wish[i]))).unwrap_or(0);
     let wish_target = ((anchor_eco as u32) << 16) | GARDENER as u32;
+    let at_home = |world: &World, x: i32, y: i32| world.grid.checked_index(x, y).is_some_and(|n| world.tiling.eco_sector_of(n) == anchor_eco);
+
+    // Enemy units first: gardeners retreat and the soldiers attack together.
+    let gar_members = tfs::members(world, r_gar);
+    let mut threats = dark_threats(world, p, p, sector, &DARK_UNITS, &gar_members, &zones);
+    // Without dark land or fighting of its own, the player helps a neighbouring ally.
+    let mut land = p;
+    let mut safe_targets = dark_targets(world, p, sector, &zones);
+    if threats.is_empty() && safe_targets.is_empty() && !busy_fighting(world, p, s) {
+        let allies = neighbour_allies(world, p, sector);
+        if let Some(&ally) = allies.iter().find(|&&q| !dark_threats(world, p, q, sector, &[SHAMAN], &[], &zones).is_empty()) {
+            threats = dark_threats(world, p, ally, sector, &DARK_UNITS, &[], &zones);
+        } else if let Some((ally, targets)) = allies.iter().map(|&q| (q, dark_targets(world, q, sector, &zones))).find(|(_, t)| !t.is_empty()) {
+            (land, safe_targets) = (ally, targets);
+        }
+    }
+    if !threats.is_empty() {
+        let just_started = extra[3] == 0;
+        if owns_eco && wish > 0 {
+            super::send(world, 5039, p, wish_target, 0);
+        }
+        for m in gar_members {
+            let Some(pos) = world.entities.by_index(m as u32).map(|e| e.pos) else { continue };
+            if !at_home(world, pos.x(), pos.y()) && (just_started || idle(world, m)) {
+                super::taskforce::move_entity(world, m, ax, ay, false);
+            }
+        }
+        let desired = (2 * threats.len() as i32).max(MIN_STRIKE_FORCE).max(2 * tfs::count(world, r_gar).min(MAX_GARDENERS));
+        fill_dark_defence(world, p, s, desired);
+        strike(world, p, s, &threats);
+        extra[1] = 0;
+        extra[2..].fill(0);
+        extra[3] = 1;
+        store_gardener_extra(world, p, s, extra);
+        return THREAT_CHECK_DELAY << 12;
+    }
+    extra[3] = 0;
+
 
     // Nothing left to clear: walk the gardeners home under escort, then dismiss them.
     if safe_targets.is_empty() {
@@ -746,7 +892,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
             super::send(world, 5039, p, wish_target, 0);
         }
         if !campaign {
-            return_escort_to_slots(world, p, s);
+            return_defence_to_slots(world, p, s);
             extra[1] = 0;
             store_gardener_extra(world, p, s, extra);
             return (IDLE_CLEAN_DELAY << 12) | 1;
@@ -776,7 +922,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
         return 0;
     }
 
-    // Dark land on own or allied territory.
+    // Dark land on own territory, or on a neighbouring ally's.
     extra[1] = 0;
     for m in tfs::members(world, TfRef::Slot(p, s, 7)) {
         if world.entities.by_index(m as u32).is_some_and(|e| e.kind == GARDENER) {
@@ -788,7 +934,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     ensure_gardeners_and_tools(world, p, anchor_eco, target_gardeners);
     let gar_members = tfs::members(world, r_gar);
     let desired_escort = 2 * (gar_members.len() as i32).min(MAX_GARDENERS);
-    fill_gardener_escort(world, p, s, desired_escort);
+    fill_dark_defence(world, p, s, desired_escort);
     for m in tfs::members(world, r_esc).into_iter().skip(desired_escort as usize) {
         let wt = world.entities.by_index(m as u32).map_or(0, |e| e.flags & 0xf) as u8;
         super::player::add_to(world, m, TfRef::Slot(p, s, wt));
@@ -798,7 +944,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     // Gardeners without guards wait at home.
     for &m in &gar_members[active..] {
         let Some(pos) = world.entities.by_index(m as u32).map(|e| e.pos) else { continue };
-        if !at_home(world, pos.x(), pos.y()) && (idle(world, m) || !near_allied_land(world, p, pos.x(), pos.y(), GARDENER_LEASH)) {
+        if !at_home(world, pos.x(), pos.y()) && (idle(world, m) || super::squads::near_own_land(world, land, pos.x(), pos.y()) < 0) {
             super::taskforce::move_entity(world, m, ax, ay, false);
         }
     }
@@ -807,13 +953,18 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
         return 0;
     }
 
+    let last_order = extra[2] as u32;
+    let order_now = last_order == 0 || now >= last_order.wrapping_add(WORK_ORDER_PERIOD);
+    if order_now {
+        extra[2] = now as i32;
+    }
     let groups = gardener_group_count(active);
     let mut group_targets = [(0i32, 0i32, false); MAX_GARDENER_GROUPS];
     for g in 0..groups {
-        let base = 2 + g * 3;
+        let base = EXTRA_GROUPS + g * 3;
         let (gx, gy, gt) = (extra[base], extra[base + 1], extra[base + 2] as u32);
-        let keep = gx > 0 && gy > 0 && gt != 0 && now < gt.wrapping_add(GARDENER_TARGET_HOLD) && target_still_valid(world, p, gx, gy, sector, &zones);
-        if keep {
+        let keep = gx > 0 && gy > 0 && gt != 0 && now < gt.wrapping_add(GARDENER_TARGET_HOLD) && target_still_valid(world, land, gx, gy, sector, &zones);
+        if keep || (!order_now && gx > 0) {
             group_targets[g] = (gx, gy, true);
         } else {
             let (nx, ny) = safe_targets[g % safe_targets.len()];
@@ -826,7 +977,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     store_gardener_extra(world, p, s, extra);
 
     // Send each group to its target; pull back any that drifted too far or towards an aura.
-    let unsafe_place = |world: &World, x: i32, y: i32| !near_allied_land(world, p, x, y, GARDENER_LEASH) || in_dark_aura(&zones, x, y);
+    let unsafe_place = |world: &World, x: i32, y: i32| super::squads::near_own_land(world, land, x, y) < 0 || in_dark_aura(&zones, x, y);
     let mut group_lead = [None; MAX_GARDENER_GROUPS];
     for (i, &m) in gar_members[..active].iter().enumerate() {
         let g = i % groups;
@@ -836,7 +987,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
             group_lead[g] = pos;
         }
         let drifted = pos.is_some_and(|q| unsafe_place(world, q.x(), q.y())) || gardener_spot(world, m).is_some_and(|(x, y)| unsafe_place(world, x, y));
-        if !kept || drifted || idle(world, m) {
+        if !kept || drifted || (order_now && idle(world, m)) {
             set_info_tick(world, m, now);
             super::taskforce::move_entity(world, m, tx, ty, true);
         }
@@ -883,6 +1034,10 @@ mod tests {
         let eco = 1u16;
         let tool = 31u8;
         w.economy.create(eco, p, w.race_of(p), Default::default(), Vec::new(), vec![tool]);
+        // A settlement: carriers to spare and a builder.
+        let e = w.economy.get_mut(eco).unwrap();
+        e.settlers[1] = 40;
+        e.settlers[3] = 1;
         let race = usize::from(w.race_of(p));
         w.rules.settler_tool[race][GARDENER as usize] = tool;
         // Mark all nodes as tile 1 owned by `p` on sector 1 / eco 1.
@@ -1000,13 +1155,13 @@ mod tests {
         let ret = gardeners(&mut w, 1, 0, 100);
         assert_eq!(ret, 0);
         assert_eq!(super::super::taskforce::count(&w, TfRef::Force(1, 0, super::super::sector::force::GARDENERS)), 2);
-        assert_eq!(super::super::taskforce::count(&w, TfRef::Force(1, 0, super::super::sector::force::GARDENER_ESCORT)), 4);
+        assert_eq!(super::super::taskforce::count(&w, TfRef::Force(1, 0, super::super::sector::force::DARK_DEFENCE)), 4);
         assert!(w.ai.orders.iter().any(|o| o.kind == 5033 && (o.wparam & 0xffff) == 31 && o.lparam == 3));
         assert!(w.ai.orders.iter().any(|o| o.kind == 5039 && (o.wparam & 0xffff) == GARDENER as u32 && o.lparam == 3));
         // Chosen target must be the safe node outside the temple aura.
         let r = AgentRef::Sector(0, super::super::sector::agent::GARDENERS);
         let extra = w.ai.players[1].as_ref().unwrap().body.get(r).unwrap().extra.clone();
-        assert_eq!((extra[2], extra[3]), (12, 12));
+        assert_eq!((extra[EXTRA_GROUPS], extra[EXTRA_GROUPS + 1]), (12, 12));
         // Clear the safe dark node (only the one inside aura remains): escort returns, gardeners dismissed after hysteresis.
         w.layers.flags[n_out] &= !4;
         crate::animals::cells::dark_land_changed(&mut w, 12, 12);
@@ -1017,7 +1172,7 @@ mod tests {
         assert!(w.ai.orders.iter().any(|o| o.kind == 5039 && (o.wparam & 0xffff) == GARDENER as u32 && (o.lparam as i32) == -2));
         // The escort stays until the gardeners are carriers again.
         let reservoir = TfRef::Force(1, 0, super::super::sector::force::GARDENERS);
-        let escort = TfRef::Force(1, 0, super::super::sector::force::GARDENER_ESCORT);
+        let escort = TfRef::Force(1, 0, super::super::sector::force::DARK_DEFENCE);
         assert_eq!(super::super::taskforce::count(&w, escort), 4);
         for m in super::super::taskforce::members(&w, reservoir) {
             w.entities.by_index_mut(u32::from(m)).unwrap().kind = 1;
@@ -1029,24 +1184,46 @@ mod tests {
     }
 
     #[test]
-    fn intruders_send_three_defenders_for_shaman() {
+    fn dark_units_are_attacked_by_one_force_before_any_gardening() {
         let mut w = test_world(true);
         setup_normal_ai(&mut w, 1, 10, 10);
-        // Give player 1 a guarding squad (kind 5) with 8 swordsmen.
-        let sq = super::super::taskforce::create(&mut w, 1, 0, super::super::attack::kind::SQUAD).unwrap();
-        for k in 0..8 {
-            let s = alloc_settler_for_ai(&mut w, 1, 10 + k, 10, 29, 2);
-            super::super::player::add_to(&mut w, s, sq);
+        let size = w.grid.size() as i32;
+        w.layers.flags[(12 * size + 12) as usize] |= 4;
+        crate::animals::cells::dark_land_changed(&mut w, 12, 12);
+        let squad = super::super::taskforce::create(&mut w, 1, 0, super::super::attack::kind::SQUAD).unwrap();
+        for k in 0..16 {
+            let soldier = alloc_settler_for_ai(&mut w, 1, 10 + k, 10, 29, 2);
+            super::super::player::add_to(&mut w, soldier, squad);
         }
-        // Spawn a Dark Tribe shaman (54) on player 1's territory.
-        let shaman = alloc_settler_for_ai(&mut w, 2, 11, 11, 54, 4);
-        // Run intruders() enough times to cycle through all 8 intruder types (including 52 and 54).
-        for _ in 0..3 {
-            super::super::squads::intruders(&mut w, 1, 0);
+        let shaman = alloc_settler_for_ai(&mut w, 2, 30, 30, SHAMAN, 4);
+        assert_eq!(gardeners(&mut w, 1, 0, 100), THREAT_CHECK_DELAY << 12);
+        let force = TfRef::Force(1, 0, super::super::sector::force::DARK_DEFENCE);
+        assert_eq!(super::super::taskforce::count(&w, force), MIN_STRIKE_FORCE);
+        assert!(!w.ai.orders.iter().any(|o| o.kind == 5039 || o.kind == 5033), "nothing is recruited under threat");
+        // With the shaman gone, the gardening starts.
+        w.entities.by_index_mut(u32::from(shaman)).unwrap().flags = 0;
+        gardeners(&mut w, 1, 0, 200);
+        assert!(w.ai.orders.iter().any(|o| o.kind == 5039));
+    }
+
+    #[test]
+    fn no_gardeners_without_spare_carriers_or_on_an_outpost() {
+        for (carriers, builders) in [(15, 1), (40, 0)] {
+            let mut w = test_world(true);
+            setup_normal_ai(&mut w, 1, 10, 10);
+            let e = w.economy.get_mut(1).unwrap();
+            e.settlers[1] = carriers;
+            e.settlers[3] = builders;
+            let size = w.grid.size() as i32;
+            w.layers.flags[(12 * size + 12) as usize] |= 4;
+            crate::animals::cells::dark_land_changed(&mut w, 12, 12);
+            for k in 0..10 {
+                let soldier = alloc_settler_for_ai(&mut w, 1, 10 + k, 12, 29, 2);
+                super::super::player::add_to(&mut w, soldier, TfRef::Slot(1, 0, 2));
+            }
+            gardeners(&mut w, 1, 0, 100);
+            assert!(!w.ai.orders.iter().any(|o| o.kind == 5039), "carriers {carriers}, builders {builders}");
         }
-        let hunters = super::super::taskforce::members(&w, TfRef::Force(1, 0, 2));
-        let on_shaman = hunters.iter().filter(|&&m| super::super::sector::partner(&w, m) == shaman).count();
-        assert_eq!(on_shaman, 3, "shaman should draw 3 defenders from guarding squad");
     }
 
     fn run_on_dark_map(swordsmen: i32) -> World {
@@ -1069,7 +1246,7 @@ mod tests {
     fn gardeners_stay_home_without_two_guards_each() {
         let w = run_on_dark_map(1);
         let extra = load_gardener_extra(&w, 1, 0);
-        assert_eq!((extra[2], extra[3]), (0, 0), "no group was given a target");
+        assert_eq!((extra[EXTRA_GROUPS], extra[EXTRA_GROUPS + 1]), (0, 0), "no group was given a target");
     }
 
     #[test]
@@ -1094,5 +1271,77 @@ mod tests {
         }
         assert!(!w.ai.orders.iter().any(|o| o.kind == 5039));
         assert_eq!(super::super::taskforce::count(&w, TfRef::Slot(1, 0, 7)), 1);
+    }
+
+    /// A shovel may go to a digger before the wished gardener takes it: it is ordered again.
+    #[test]
+    fn shovels_are_ordered_again_for_a_waiting_gardener_wish() {
+        let mut w = test_world(true);
+        setup_normal_ai(&mut w, 1, 10, 10);
+        alloc_building(&mut w, 1, 10, 10, TOOLSMITH as u16);
+        let size = w.grid.size() as i32;
+        w.layers.flags[(12 * size + 12) as usize] |= 4;
+        crate::animals::cells::dark_land_changed(&mut w, 12, 12);
+        for k in 0..10 {
+            let soldier = alloc_settler_for_ai(&mut w, 1, 10 + k, 12, 29, 2);
+            super::super::player::add_to(&mut w, soldier, TfRef::Slot(1, 0, 2));
+        }
+        let gardener_wish = crate::eco::SPECIALISTS.iter().position(|&k| k == GARDENER).unwrap();
+        w.economy.get_mut(1).unwrap().specialist_wish[gardener_wish] = 5;
+        gardeners(&mut w, 1, 0, 100);
+        assert!(w.ai.orders.iter().any(|o| o.kind == 5033 && o.lparam == 5));
+        assert!(!w.ai.orders.iter().any(|o| o.kind == 5039), "the wish is already there");
+    }
+
+    /// Player 1 west of `border`, its ally 3 east of `ally_from`, neutral land in between.
+    fn world_with_ally(ally_from: usize) -> World {
+        let mut w = test_world(true);
+        let present = [true, true, true, false, false, false, false, false];
+        w.alliances = crate::alliances::Alliances::new(present, [Some(0), Some(1), Some(0), None, None, None, None, None]);
+        w.players.push(Some(Player { id: 3, race: 1, start_x: 50, start_y: 10 }));
+        setup_normal_ai(&mut w, 1, 10, 10);
+        w.economy.create(2, 3, 1, Default::default(), Vec::new(), Vec::new());
+        w.economy.get_mut(2).unwrap().settlers[3] = 1;
+        let tile = |ty: u32, eco: u16| crate::tiling::Tile { ty, center: Y16X16(0), sector: 1, eco_sector: eco, links: Vec::new(), sq_prev: 0, sq_next: 0 };
+        w.tiling.tiles.extend([tile(3, 2), tile(0, 0)]);
+        let size = w.grid.size() as usize;
+        for (n, tile) in w.tiling.normal.iter_mut().enumerate() {
+            *tile = match n % size {
+                x if x < 32 => 1,
+                x if x < ally_from => 3,
+                _ => 2,
+            };
+        }
+        let bits = (crate::alliances::player_bit(1) | crate::alliances::player_bit(3)) as u8;
+        w.tiling.owner_map.fill([bits, bits]);
+        for k in 0..12 {
+            let soldier = alloc_settler_for_ai(&mut w, 1, 10 + k, 12, 29, 2);
+            super::super::player::add_to(&mut w, soldier, TfRef::Slot(1, 0, 2));
+        }
+        w
+    }
+
+    #[test]
+    fn helps_a_neighbouring_ally_against_shamans() {
+        for (ally_from, soldiers) in [(34, MIN_STRIKE_FORCE), (48, 0)] {
+            let mut w = world_with_ally(ally_from);
+            alloc_settler_for_ai(&mut w, 2, 52, 30, SHAMAN, 4);
+            gardeners(&mut w, 1, 0, 100);
+            let force = TfRef::Force(1, 0, super::super::sector::force::DARK_DEFENCE);
+            assert_eq!(super::super::taskforce::count(&w, force), soldiers, "ally from {ally_from}");
+        }
+    }
+
+    #[test]
+    fn clears_a_neighbouring_allys_dark_land() {
+        let mut w = world_with_ally(34);
+        let size = w.grid.size() as i32;
+        w.layers.flags[(12 * size + 52) as usize] |= 4;
+        crate::animals::cells::dark_land_changed(&mut w, 52, 12);
+        let gardener = alloc_settler_for_ai(&mut w, 1, 10, 11, GARDENER, 7);
+        super::super::player::add_to(&mut w, gardener, TfRef::Slot(1, 0, 7));
+        gardeners(&mut w, 1, 0, 100);
+        let extra = load_gardener_extra(&w, 1, 0);
+        assert_eq!((extra[EXTRA_GROUPS], extra[EXTRA_GROUPS + 1]), (52, 12));
     }
 }

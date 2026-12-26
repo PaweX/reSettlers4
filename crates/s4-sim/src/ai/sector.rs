@@ -52,13 +52,13 @@ pub mod agent {
 
 /// The normal sector AI's reservoirs (+0x8c0 + 0x50·k).
 pub mod force {
-    /// +0x8c0: soldiers escorting the sector's gardeners (unused by the release AI).
-    pub const GARDENER_ESCORT: u8 = 0;
+    /// +0x8c0: soldiers fighting the Dark Tribe and escorting gardeners (unused by the release AI).
+    pub const DARK_DEFENCE: u8 = 0;
     /// +0x9b0: the units of event 0x14 (new units on the sector).
     pub const NEW: u8 = 3;
     /// +0xa00: swordsmen taken from the slots to occupy towers (0x441de0).
     pub const OCCUPY: u8 = 4;
-    /// +0xa50: gardeners (type 50) clearing dark land on own/allied territory (unused by the release AI).
+    /// +0xa50: gardeners (type 50) clearing dark land on own territory (unused by the release AI).
     pub const GARDENERS: u8 = 6;
 }
 

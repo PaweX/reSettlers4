@@ -64,8 +64,9 @@ These changes come from it.
 
 - F9 or F12 skips one minute of game time (not in network games or while paused).
 - Units that board a ferry or a foundation cart now disappear from the map while on board.
-- Computer players defend against the Dark Tribe: guarded gardeners clear dark land on their own
-  and allied territory, and they send three defenders against each shaman.
+- Computer players defend against the Dark Tribe: a force of soldiers goes after its units on their
+  land, then guarded gardeners clear the dark land around their settlement. With nothing of their own
+  to deal with, they help a neighbouring ally.
 - Savegames do not store the game speed.
 - Savegames store map paths relative to the `Map` folder.
 - Windows on ARM has packaging, CI and build instructions: see
