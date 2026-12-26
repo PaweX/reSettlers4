@@ -333,7 +333,9 @@ const MUSHROOM_FARM: usize = 49;
 /// Bowman settler types, one per level.
 const BOWMEN: [u16; 3] = [32, 33, 34];
 /// A military building this close to dark land gets a full garrison of bowmen.
-const DARK_FRONT_DISTANCE: i32 = 40;
+const DARK_FRONT_DISTANCE: i32 = 60;
+/// Ticks between two rounds of filling and releasing towers, about ten minutes of game time.
+const GARRISON_PERIOD: u32 = 8400;
 /// Free bowmen which stay out of the towers for other duties.
 const BOWMEN_RESERVE: i32 = 10;
 const MAX_GARDENER_GROUPS: usize = 3;
@@ -412,8 +414,8 @@ const MAX_RECRUIT_BATCH: i32 = 5;
 const MIN_SQUAD_KEEP: i32 = 5;
 
 /// Layout of `agent.extra`: `[asleep (-1), clean_checks, last_work_order_tick, under_threat,
-/// helping_ally, group0(x,y,tick), group1(...), group2(...)]`, followed by one
-/// `(building, earlier bow wish)` pair for every tower with a full garrison of bowmen.
+/// helping_ally, group0(x,y,tick), group1(...), group2(...)]`, followed by the tick of the last
+/// garrison round and one `(building, earlier bow wish)` pair for every filled tower.
 /// Not written to chunk 150: a loaded game starts with none, and a running campaign is recognised
 /// by the members of the gardener reservoir.
 const EXTRA_HELPING: usize = 4;
@@ -530,14 +532,18 @@ fn workable(world: &World, p: u8, x: i32, y: i32, sector: u16, zones: &[(i32, i3
         && !in_dark_aura(zones, x, y)
 }
 
-/// Positions of the player's military buildings.
+/// The flags of the player's military buildings. The nodes of a building itself are blocked and
+/// belong to no sector.
 fn towers(world: &World, p: u8) -> Vec<(i32, i32)> {
     TOWERS
         .iter()
         .flat_map(|&kind| world.building_list(p as i32, kind))
         .filter_map(|b| world.entities.by_index(b as u32))
         .filter(|e| e.flags & crate::entity::flag::DIED == 0)
-        .map(|e| (e.x(), e.y()))
+        .filter_map(|e| match &e.data {
+            crate::entity::EntityData::Building(d) => Some((d.ensign.x(), d.ensign.y())),
+            _ => None,
+        })
         .collect()
 }
 
@@ -865,19 +871,43 @@ fn store_gardener_extra(world: &mut World, p: u8, s: u8, data: [i32; EXTRA_LEN])
     }
 }
 
-/// The `(building, earlier bow wish)` pairs stored after the fixed part of `agent.extra`.
-fn load_garrisons(world: &World, p: u8, s: u8) -> Vec<(u16, u8)> {
+/// The tick of the last garrison round and the `(building, earlier bow wish)` pairs, stored
+/// after the fixed part of `agent.extra`.
+fn load_garrisons(world: &World, p: u8, s: u8) -> (Option<u32>, Vec<(u16, u8)>) {
     let r = super::sched::AgentRef::Sector(s, super::sector::agent::GARDENERS);
     let agent = world.ai.players.get(p as usize).and_then(|a| a.as_ref()).and_then(|a| super::sched::Agents::get(&a.body, r));
-    agent.map_or(Vec::new(), |a| a.extra.get(EXTRA_LEN..).unwrap_or(&[]).as_chunks::<2>().0.iter().map(|c| (c[0] as u16, c[1] as u8)).collect())
+    let tail = agent.and_then(|a| a.extra.get(EXTRA_LEN..)).unwrap_or(&[]);
+    let Some((&last, pairs)) = tail.split_first() else { return (None, Vec::new()) };
+    (Some(last as u32), pairs.as_chunks::<2>().0.iter().map(|c| (c[0] as u16, c[1] as u8)).collect())
 }
 
-fn store_garrisons(world: &mut World, p: u8, s: u8, garrisons: &[(u16, u8)]) {
+fn store_garrisons(world: &mut World, p: u8, s: u8, last: u32, garrisons: &[(u16, u8)]) {
     let r = super::sched::AgentRef::Sector(s, super::sector::agent::GARDENERS);
     if let Some(a) = world.ai.players.get_mut(p as usize).and_then(|a| a.as_mut()).and_then(|a| super::sched::Agents::agent(&mut a.body, r)) {
         a.extra.resize(EXTRA_LEN, 0);
+        a.extra.push(last as i32);
         a.extra.extend(garrisons.iter().flat_map(|&(building, wish)| [i32::from(building), i32::from(wish)]));
     }
+}
+
+/// How far a manned military building lifts the fog of war (small tower, large tower, castle),
+/// as in `CFogging::CalculateDynamicLayer`.
+fn tower_sight(kind: u16) -> i32 {
+    match kind {
+        46 => 35,
+        47 => 40,
+        _ => 45,
+    }
+}
+
+/// Whether at least one enemy warrior is within `radius` of `(x, y)`. Unlike
+/// `warmap::enemy_warriors_near`, which passes over weak groups, a single one counts.
+fn enemy_warrior_in_sight(world: &World, p: u8, x: i32, y: i32, radius: i32) -> bool {
+    crate::warmap::cells_within(world, x, y, radius).into_iter().any(|(cx, cy)| {
+        world.warmap.cell(cx as usize, cy as usize, 0).filter_map(|id| world.entities.by_index(u32::from(id))).any(|e| {
+            world.alliances.hostile(p, e.owner) && (2..=5).contains(&e.warrior_type()) && crate::spiral::grid_distance(e.x() - x, e.y() - y) <= radius
+        })
+    })
 }
 
 /// The 16×16 cells with dark land, when a hostile Dark Tribe player is there to use it.
@@ -899,26 +929,37 @@ fn near_dark_land(cells: &[(i32, i32)], x: i32, y: i32) -> bool {
 
 /// Fills the bowman places of the manned towers and castles near dark land, as far as there are
 /// free bowmen above `BOWMEN_RESERVE`. Away from dark land the earlier wish comes back and the
-/// extra bowmen leave. The buildings call and release the soldiers themselves.
-fn garrison_bowmen(world: &mut World, p: u8, s: u8) {
+/// extra bowmen leave, unless enemy warriors are within its sight. The buildings call and release
+/// the soldiers themselves. Both happen at
+/// most once per `GARRISON_PERIOD`.
+fn garrison_bowmen(world: &mut World, p: u8, s: u8, now: u32) {
     use crate::buildings::military;
     let cells = hostile_dark_cells(world, p);
-    let mut garrisons = load_garrisons(world, p, s);
-    if cells.is_empty() && garrisons.is_empty() {
+    let (last, mut garrisons) = load_garrisons(world, p, s);
+    let too_soon = last.is_some_and(|last| now.wrapping_sub(last) < GARRISON_PERIOD);
+    if (cells.is_empty() && garrisons.is_empty()) || too_soon {
         return;
     }
     let sector = super::sector::sector_of(world, p, s);
     let all: Vec<u16> = TOWERS.iter().flat_map(|&kind| world.building_list(p as i32, kind)).collect();
-    // Drop the buildings which are gone, give back the wish of those away from dark land.
+    // First the release: drop the buildings which are gone and give back the earlier wish of
+    // those away from dark land. Their surplus bowmen can fill other towers in the same round.
+    let mut released = 0;
     garrisons.retain(|&(building, earlier)| {
-        let Some(e) = world.entities.by_index(u32::from(building)).filter(|_| all.contains(&building)) else { return false };
-        if near_dark_land(&cells, e.x(), e.y()) {
+        let Some(flag) = super::sector::ensign(world, building).filter(|_| all.contains(&building)) else { return false };
+        if near_dark_land(&cells, flag.x(), flag.y()) {
+            return true;
+        }
+        // No bowmen leave a building which sees enemy warriors.
+        let kind = world.entities.by_index(u32::from(building)).map_or(0, |e| e.kind);
+        if enemy_warrior_in_sight(world, p, flag.x(), flag.y(), tower_sight(kind)) {
             return true;
         }
         if let Some(state) = military::state(world, building) {
             // A building keeps at least one soldier.
             let least = u8::from(state.sword_wish == 0);
             let wish = earlier.max(least).min(state.bow_wish);
+            released += (i32::from(state.bow_in) + i32::from(state.bow_coming) - i32::from(wish)).max(0);
             military::set_bow_wish(world, building, wish);
         }
         false
@@ -935,13 +976,13 @@ fn garrison_bowmen(world: &mut World, p: u8, s: u8) {
         .filter_map(|&b| military::state(world, b))
         .map(|state| (i32::from(state.bow_wish) - i32::from(state.bow_in) - i32::from(state.bow_coming)).max(0))
         .sum();
-    let mut spare = free - waiting - BOWMEN_RESERVE;
+    let mut spare = free + released - waiting - BOWMEN_RESERVE;
     for &building in &all {
         if spare <= 0 {
             break;
         }
-        let Some(e) = world.entities.by_index(u32::from(building)) else { continue };
-        if super::sector::sector_at(world, e.x(), e.y()) != sector || !near_dark_land(&cells, e.x(), e.y()) {
+        let Some(flag) = super::sector::ensign(world, building) else { continue };
+        if super::sector::sector_at(world, flag.x(), flag.y()) != sector || !near_dark_land(&cells, flag.x(), flag.y()) {
             continue;
         }
         let Some(state) = military::state(world, building) else { continue };
@@ -960,7 +1001,7 @@ fn garrison_bowmen(world: &mut World, p: u8, s: u8) {
             garrisons.push((building, wish));
         }
     }
-    store_garrisons(world, p, s, &garrisons);
+    store_garrisons(world, p, s, now, &garrisons);
 }
 
 /// `CAIAgentGardeners::Execute(now)` (slot 4, period 100; stub `return 0` in the release exe).
@@ -992,8 +1033,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     let r_esc = TfRef::Force(p, s, super::sector::force::DARK_DEFENCE);
     prune_gardeners(world, p, s);
     if extra[0] != -1 {
-        // Also before going to sleep, so that no tower stays overfilled.
-        garrison_bowmen(world, p, s);
+        garrison_bowmen(world, p, s, now);
     }
     let campaign = tfs::count(world, r_gar) > 0;
     // Maps without Dark Tribe and dark land: look once, then sleep.
@@ -1001,7 +1041,8 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
         if extra[0] == -1 {
             return (IDLE_NO_DARK_DELAY << 12) | 1;
         }
-        if !has_dark_content(world) {
+        // Awake as long as towers are filled, so that they get their earlier wish back.
+        if !has_dark_content(world) && load_garrisons(world, p, s).1.is_empty() {
             return_defence_to_slots(world, p, s);
             extra = [0; EXTRA_LEN];
             extra[0] = -1;
@@ -1289,6 +1330,13 @@ mod tests {
         rule.melee_slots = 1;
         rule.ranged_slots = 4;
         let tower = alloc_building(&mut w, 1, 10, 10, 46);
+        // As in a game: the node of the building is blocked, only its flag is on the sector.
+        if let EntityData::Building(d) = &mut w.entities.by_index_mut(u32::from(tower)).unwrap().data {
+            d.ensign = Y16X16::pack(11, 11);
+        }
+        w.tiling.tiles[0].sector = 0;
+        let size = w.grid.size() as usize;
+        w.tiling.normal[10 * size + 10] = 0;
         let state = military::State { sword_in: 1, sword_wish: 1, ..Default::default() };
         w.buildings.roles.insert(tower, Role { base: Default::default(), kind: RoleKind::Military(state) });
         for k in 0..bowmen {
@@ -1314,7 +1362,7 @@ mod tests {
     fn towers_near_dark_land_take_only_spare_bowmen() {
         for (bowmen, wish) in [(10, 0), (12, 2), (20, 4)] {
             let (mut w, tower) = world_with_tower(bowmen, true);
-            garrison_bowmen(&mut w, 1, 0);
+            garrison_bowmen(&mut w, 1, 0, 100);
             assert_eq!(bow_wish(&w, tower), wish, "{bowmen} free bowmen");
         }
     }
@@ -1322,22 +1370,69 @@ mod tests {
     #[test]
     fn towers_keep_their_wish_without_dark_land() {
         let (mut w, tower) = world_with_tower(20, false);
-        garrison_bowmen(&mut w, 1, 0);
+        garrison_bowmen(&mut w, 1, 0, 100);
         assert_eq!(bow_wish(&w, tower), 0);
     }
 
     #[test]
+    fn towers_are_filled_once_per_period() {
+        let (mut w, tower) = world_with_tower(12, true);
+        garrison_bowmen(&mut w, 1, 0, 100);
+        crate::buildings::military::set_bow_wish(&mut w, tower, 0);
+        garrison_bowmen(&mut w, 1, 0, 100 + GARRISON_PERIOD - 1);
+        assert_eq!(bow_wish(&w, tower), 0);
+        garrison_bowmen(&mut w, 1, 0, 100 + GARRISON_PERIOD);
+        assert_eq!(bow_wish(&w, tower), 2);
+    }
+
+    #[test]
     fn the_earlier_wish_returns_when_the_dark_land_is_gone() {
-        let (mut w, tower) = world_with_tower(20, true);
-        garrison_bowmen(&mut w, 1, 0);
+        let (mut w, tower) = world_with_tower(12, true);
+        garrison_bowmen(&mut w, 1, 0, 100);
         // The fixed part of the memory may be written in between.
         store_gardener_extra(&mut w, 1, 0, [0; EXTRA_LEN]);
         let size = w.grid.size() as i32;
         w.layers.flags[(30 * size + 30) as usize] &= !4;
         crate::animals::cells::dark_land_changed(&mut w, 30, 30);
-        garrison_bowmen(&mut w, 1, 0);
+        gardeners(&mut w, 1, 0, 200);
+        assert_eq!(bow_wish(&w, tower), 2, "not before the next round");
+        // Without any dark content the agent stays awake until the towers are released.
+        w.players[2].as_mut().unwrap().race = 1;
+        gardeners(&mut w, 1, 0, 300);
+        assert_ne!(load_gardener_extra(&w, 1, 0)[0], -1);
+        garrison_bowmen(&mut w, 1, 0, 100 + GARRISON_PERIOD);
         assert_eq!(bow_wish(&w, tower), 0);
-        assert!(load_garrisons(&w, 1, 0).is_empty());
+        assert!(load_garrisons(&w, 1, 0).1.is_empty());
+    }
+
+    /// The buildings let their surplus out one by one, yet the same round counts on them.
+    #[test]
+    fn released_bowmen_fill_other_towers_in_the_same_round() {
+        use crate::buildings::{military, Role, RoleKind};
+        let (mut w, near) = world_with_tower(10, false);
+        let far = alloc_building(&mut w, 1, 62, 2, 46);
+        let state = military::State { sword_in: 1, sword_wish: 1, bow_in: 2, bow_wish: 2, ..Default::default() };
+        w.buildings.roles.insert(far, Role { base: Default::default(), kind: RoleKind::Military(state) });
+        store_garrisons(&mut w, 1, 0, 0, &[(far, 0)]);
+        let size = w.grid.size() as i32;
+        w.layers.flags[(62 * size + 2) as usize] |= 4;
+        crate::animals::cells::dark_land_changed(&mut w, 2, 62);
+        garrison_bowmen(&mut w, 1, 0, GARRISON_PERIOD);
+        assert_eq!((bow_wish(&w, far), bow_wish(&w, near)), (0, 2));
+    }
+
+    #[test]
+    fn a_tower_which_sees_enemy_warriors_keeps_its_bowmen() {
+        let (mut w, tower) = world_with_tower(12, true);
+        garrison_bowmen(&mut w, 1, 0, 100);
+        let size = w.grid.size() as i32;
+        w.layers.flags[(30 * size + 30) as usize] &= !4;
+        crate::animals::cells::dark_land_changed(&mut w, 30, 30);
+        // Beyond the 10 nodes the building itself looks at, within its sight.
+        let enemy = alloc_settler_for_ai(&mut w, 2, 40, 10, DARK_SWORDSMAN, 2);
+        crate::warmap::add(&mut w, enemy);
+        garrison_bowmen(&mut w, 1, 0, 100 + GARRISON_PERIOD);
+        assert_eq!(bow_wish(&w, tower), 2);
     }
 
     #[test]
