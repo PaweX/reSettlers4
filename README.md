@@ -67,6 +67,7 @@ These changes come from it.
 - Computer players defend against the Dark Tribe: a force of soldiers goes after its units on their
   land, then guarded gardeners clear the dark land around their settlement. With nothing of their own
   to deal with, they help a neighbouring ally.
+  With bowmen to spare, they fill the towers and castles near dark land with them.
 - Savegames do not store the game speed.
 - Savegames store map paths relative to the `Map` folder.
 - Windows on ARM has packaging, CI and build instructions: see

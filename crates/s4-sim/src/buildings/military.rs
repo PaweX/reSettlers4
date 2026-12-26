@@ -476,6 +476,20 @@ fn cancel_orders(world: &mut World, id: u16) {
     }
 }
 
+/// The number of bowmen the building can hold.
+pub(crate) fn bow_slots(world: &World, id: u16) -> u8 {
+    info(world, id).map_or(0, |i| i.max_bow)
+}
+
+/// Sets how many bowmen the building wishes for, at most its slots. The logic update then calls
+/// the missing ones or lets the surplus leave. An addition, used by the computer player.
+pub(crate) fn set_bow_wish(world: &mut World, id: u16, wish: u8) {
+    let wish = wish.min(bow_slots(world, id));
+    if let Some(s) = st(world, id) {
+        s.bow_wish = wish;
+    }
+}
+
 /// 0x549580 with `test_only` (`IncWishAndOrder`): whether a soldier of warrior type `wt` may be
 /// added — the wish is below the slots of that kind, and so are inside + ordered.
 pub fn can_inc_wish_and_order(world: &World, id: u16, wt: u8) -> bool {
