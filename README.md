@@ -4,6 +4,9 @@ A rewrite of **The Settlers IV (History Edition)** in Rust, for Windows, Linux a
 deterministic simulation, a modern GPU renderer (`wgpu`), `kira` audio, Lua mission scripts through
 `mlua`, and LAN and internet play with lockstep networking.
 
+The goal of the project is to stay as close to the original game as possible, with some improvements and bug fixes.
+However all the improvements and new features shouldn't change the original feel of the game significantly. All new features should be additional or treated as a game addon which can be turned off if unneeded.
+
 **You need your own copy of The Settlers IV - History Edition.** This repository and its builds
 contain none of the game's files. S4RS reads the graphics, sounds, maps and texts from your copy
 and never changes it.
