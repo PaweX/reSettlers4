@@ -167,7 +167,7 @@ fn ensign(world: &World, id: u16) -> Option<(i32, i32)> {
 
 /// The AI's settler types per tribe (0xff052c → 0x11633d8 …): soldiers, priests, thieves,
 /// pioneers, geologists, gardeners. (Its vehicle types, 0xff0518, need the vehicle lists.)
-fn settler_types(race: u8) -> &'static [u16] {
+pub(super) fn settler_types(race: u8) -> &'static [u16] {
     match race {
         0 => &[29, 30, 31, 32, 33, 34, 35, 36, 37, 44, 45, 49, 47, 46, 50],
         1 => &[29, 30, 31, 32, 33, 34, 38, 39, 40, 44, 45, 49, 47, 46, 50],

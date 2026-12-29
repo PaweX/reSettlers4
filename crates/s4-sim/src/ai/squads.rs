@@ -500,6 +500,11 @@ pub fn suicide_missions(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
 /// thief, geologist, pioneer, gardener, priest.
 const INTRUDERS: [u16; 6] = [46, 48, 49, 47, 50, 45];
 
+/// The six directions of the grid.
+pub(crate) const NEIGHBOUR_DIRECTIONS: [(i32, i32); 6] = [(1, 0), (1, 1), (0, 1), (-1, 0), (-1, -1), (0, -1)];
+/// How far `near_own_land` looks along each direction.
+pub(crate) const OWN_LAND_REACH: i32 = 4;
+
 /// 0x5b17e0 `(player, x, y)`: 0 when the node is the player's land; 1 when, from a node of a
 /// 16×16 square whose neighbourhood holds the player's land (owner-map byte 1) and that is the
 /// player's (byte 0) or lies within 4 of the square's edge, the player's land is at most 4 steps
@@ -514,8 +519,8 @@ pub(crate) fn near_own_land(world: &World, p: u8, x: i32, y: i32) -> i32 {
     let o = world.tiling.owner_bits(x >> 4, y >> 4);
     let inner = ((y & 0xf) - 4) as u32 <= 7 && ((x & 0xf) - 4) as u32 <= 7;
     if o[1] & bit != 0 && (o[0] & bit != 0 || !inner) {
-        for (dx, dy) in [(1, 0), (1, 1), (0, 1), (-1, 0), (-1, -1), (0, -1)] {
-            for k in 1..=4 {
+        for (dx, dy) in NEIGHBOUR_DIRECTIONS {
+            for k in 1..=OWN_LAND_REACH {
                 match owner(x + dx * k, y + dy * k) {
                     None => break,
                     Some(o) if o == p => return 1,
