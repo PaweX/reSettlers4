@@ -113,6 +113,13 @@ impl Recorder<'_> {
 }
 
 impl Manager for Recorder<'_> {
+    // Added by s4rs: not slots of the release's manager, so not traced.
+    fn waiting_products(&mut self, id: i32) -> u32 {
+        self.inner.waiting_products(id)
+    }
+    fn serves_tools(&mut self, id: i32) -> bool {
+        self.inner.serves_tools(id)
+    }
     fn scan(&mut self, t: i32) -> i32 {
         let v = self.inner.scan(t);
         self.r(0xc, &[t], v)

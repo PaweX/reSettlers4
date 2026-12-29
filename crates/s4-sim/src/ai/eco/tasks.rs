@@ -2,9 +2,12 @@
 //! manager's events, the dispatch of the entries' virtuals, and every class except the problem
 //! solving ([`super::problems`]). Offsets are the release's object layout.
 
+use s4_formats::gamedata::defines::Good;
+
 use super::engine::{Data, Engine, rec};
-use super::manager::Manager;
+use super::manager::{Manager, STORED_TOOLS};
 use super::filter::{Entry as FEntry, Filter};
+use crate::buildings::{production, storage};
 use super::problems;
 use crate::spiral::grid_distance;
 
@@ -585,6 +588,10 @@ pub fn poll_events(e: &mut Engine, m: &mut dyn Manager) -> bool {
                     b.status = 3;
                 }
                 rename_prod(e, a, a, 3);
+                // Added by s4rs: a computer player builds storage areas for tools only.
+                if m.kind(a) == STORAGE_AREA {
+                    take_tools(m, a);
+                }
                 handled = true;
             }
             7 => {
@@ -1668,7 +1675,40 @@ fn productivity_run(e: &mut Engine, m: &mut dyn Manager, i: usize) -> bool {
             }
             e.prod_count(0x2c) < 1
         }
+        // Added by s4rs.
+        TOOLSMITH => p.status == 3 && !p.ordered && !placing(e, STORAGE_AREA) && tool_storage_wanted(e, m, p.building),
         _ => false,
+    }
+}
+
+// ---- tool storage (added by s4rs) -----------------------------------------------------------------
+
+const TOOLSMITH: i32 = 0x15;
+const STORAGE_AREA: i32 = storage::STORAGE_AREA as i32;
+
+/// Whether the toolsmith `smithy` is blocked and a storage area for tools should be asked for:
+/// none in the eco-sector serves or is planned, and boards and stones lie free for one.
+fn tool_storage_wanted(e: &Engine, m: &mut dyn Manager, smithy: i32) -> bool {
+    if m.waiting_products(smithy) < production::PRODUCT_LIMIT {
+        return false;
+    }
+    if e.s.list.iter().any(|x| x.state != 3 && matches!(&x.d, Data::Building(b) if b.kind == STORAGE_AREA)) {
+        return false;
+    }
+    let mut ids = Vec::new();
+    m.buildings(STORAGE_AREA, &mut ids);
+    if ids.iter().any(|&id| m.serves_tools(id)) {
+        return false;
+    }
+    m.offered(Good::BOARD as i32) >= m.cost(STORAGE_AREA, 0) && m.offered(Good::STONE as i32) >= m.cost(STORAGE_AREA, 1)
+}
+
+/// Set the finished storage area `id` to take the tools.
+fn take_tools(m: &mut dyn Manager, id: i32) {
+    let player = m.player();
+    for tool in STORED_TOOLS {
+        // 5044 StorageGoodSwitch, the order a player's click gives.
+        m.net_message(0x13b4, (id << 16) | tool as i32, 1, player, 0);
     }
 }
 
@@ -1688,7 +1728,8 @@ fn mine_ok(e: &mut Engine, m: &mut dyn Manager, i: usize) -> bool {
 /// vtbl+0xc (0x6573e0): the problem the building needs: woodcutters (1 / 7) another forester
 /// (2), fishers (10 / 0xc) a hunter… (main problem 9 of the type at the building); cutters of
 /// 4 / 6 are pulled down; mines answer from +0x60; the chain (0x16 → 0x18, drinks → 0x2b →
-/// 0x2c) asks for the next building and remembers it (+0x124).
+/// 0x2c) asks for the next building and remembers it (+0x124). Added by s4rs: a blocked toolsmith
+/// asks for a storage area.
 fn productivity_finish(e: &mut Engine, m: &mut dyn Manager, i: usize) {
     let p = prod(e, i).clone();
     let id = e.s.list[i].id;
@@ -1730,6 +1771,11 @@ fn productivity_finish(e: &mut Engine, m: &mut dyn Manager, i: usize) {
         0x2b => {
             prod(e, i).result = 0;
             (ask(e, 0x2c), 0x2c)
+        }
+        // Added by s4rs: a storage area for the tools, near the toolsmith.
+        TOOLSMITH => {
+            prod(e, i).result = 0;
+            (ask(e, STORAGE_AREA), STORAGE_AREA)
         }
         _ => return,
     };
@@ -2418,4 +2464,149 @@ fn expand_event_finish(e: &mut Engine, i: usize) {
     let new = problems::push_main(e, id, 0xb, res, 0, 0);
     xev(e, i).sub = new;
     e.s.list[i].state = 1;
+}
+
+#[cfg(test)]
+mod tool_storage_tests {
+    use super::*;
+    use crate::World;
+    use crate::ai::{AiEvent, EventQueue};
+    use crate::ai::eco::manager::{State, World2};
+    use crate::ai::eco::scores;
+    use crate::buildings::{Role, RoleKind};
+    use crate::entity::{Entity, EntityData, ObjType, PileData};
+    use crate::grid::{Grid, Y16X16};
+
+    const ECO: u16 = 1;
+
+    /// Player 1 owns eco-sector 1, which covers the whole map.
+    fn world() -> World {
+        let mut w = World::new(Grid::new(64).unwrap(), crate::Rules::empty());
+        w.economy.create(ECO, 1, 0, Default::default(), Vec::new(), Vec::new());
+        w.tiling.normal.fill(1);
+        let tile = crate::tiling::Tile { ty: 1, center: Y16X16(0), sector: 1, eco_sector: ECO, links: Vec::new(), sq_prev: 0, sq_next: 0 };
+        w.tiling.tiles = vec![tile.clone(), tile];
+        w
+    }
+
+    fn building(w: &mut World, kind: i32, x: i32, role: RoleKind) -> i32 {
+        let pos = Y16X16::pack(x, 30);
+        let data = crate::entity::BuildingData { type_ex: kind as u8, door: pos, ensign: pos, working_area: pos, health: 100, events: Vec::new() };
+        let mut entity = Entity::new(ObjType::Building, kind as u16, 1, 0, pos, EntityData::Building(data));
+        entity.flags = crate::entity::flag::READY;
+        let id = w.entities.alloc(entity).unwrap().index;
+        w.buildings.lists.entry((1, kind as u16)).or_default().push(id);
+        w.buildings.roles.insert(id, Role { base: Default::default(), kind: role });
+        id as i32
+    }
+
+    fn smithy(w: &mut World, tools: u8) -> i32 {
+        let data = EntityData::Pile(PileData { good: Good::SAW as u8, amount: tools, ..Default::default() });
+        let pile = w.entities.alloc(Entity::new(ObjType::Pile, Good::SAW as u16, 1, 0, Y16X16::pack(30, 30), data)).unwrap().index;
+        let state = production::State { products: vec![pile], ..Default::default() };
+        building(w, TOOLSMITH, 30, RoleKind::Production(state))
+    }
+
+    /// An engine with the control of the finished toolsmith `id` only; its index is 0.
+    fn engine(id: i32) -> Engine {
+        let mut e = Engine::default();
+        e.s.next_id = 1;
+        e.push(2, Data::Productivity(Productivity::new(id, 3, TOOLSMITH, (30 << 16) + 30)));
+        e
+    }
+
+    /// One turn of the toolsmith's control; the requests for a storage area after it.
+    fn turn(w: &mut World, e: &mut Engine) -> usize {
+        let mut state = State::new(w, ECO, 1);
+        let mut queue = EventQueue::default();
+        let mut m = World2 { world: w, state: &mut state, queue: &mut queue };
+        if productivity_run(e, &mut m, 0) {
+            productivity_finish(e, &mut m, 0);
+        }
+        e.s.list.iter().filter(|x| matches!(&x.d, Data::Main(p) if p.kind == 9 && p.a == STORAGE_AREA)).count()
+    }
+
+    #[test]
+    fn only_a_blocked_toolsmith_asks_for_a_storage_area() {
+        for (tools, wanted) in [(7, 0), (8, 1)] {
+            let mut w = world();
+            let id = smithy(&mut w, tools);
+            let mut e = engine(id);
+            assert_eq!(turn(&mut w, &mut e), wanted);
+            // A request still being planned is not repeated.
+            assert_eq!(turn(&mut w, &mut e), wanted);
+            // The request is linked to the control which made it.
+            assert!(e.s.list.iter().skip(1).all(|x| x.link == e.s.list[0].id));
+        }
+    }
+
+    /// The planner's answer goes through the control's own retries (0x657640).
+    #[test]
+    fn a_failed_request_is_made_again_after_the_retries() {
+        let mut w = world();
+        let id = smithy(&mut w, 8);
+        let mut e = engine(id);
+        assert_eq!(turn(&mut w, &mut e), 1);
+        e.s.list.truncate(1);
+        let control = e.s.list[0].id;
+        tell(&mut e, control, 1);
+        assert_eq!([0; 5].map(|_| productivity_check(&mut e, 0)), [false, false, false, false, true]);
+        // As after a failed search, the type is no longer being placed (0x64e450).
+        if let Some(b) = bm_mut(&mut e) {
+            b.unplace(STORAGE_AREA);
+        }
+        assert_eq!(turn(&mut w, &mut e), 1);
+    }
+
+    #[test]
+    fn a_planned_storage_area_is_not_asked_for_again() {
+        let mut w = world();
+        let id = smithy(&mut w, 8);
+        let mut e = engine(id);
+        let planned = BuildingEvent { kind: STORAGE_AREA, building: 0, status: 1, state: 4, cx: 2, cy: 2, pos: 0, f48: 0, counter: 0, placed: false, asked: false };
+        e.push(9, Data::Building(planned));
+        assert_eq!(turn(&mut w, &mut e), 0);
+    }
+
+    /// A storage area serves when it takes all the tools and has a free pile.
+    #[test]
+    fn a_storage_area_without_room_for_all_tools_does_not_serve() {
+        for (taken, free_pile, wanted) in [(7, true, 0), (7, false, 1), (1, true, 1), (0, true, 1)] {
+            let mut w = world();
+            let id = smithy(&mut w, 8);
+            let data = EntityData::Pile(PileData { trade_type: u8::from(!free_pile), ..Default::default() });
+            let pile = w.entities.alloc(Entity::new(ObjType::Pile, 0, 1, 0, Y16X16::pack(40, 30), data)).unwrap().index;
+            let mut state = storage::State { piles: vec![pile], ..Default::default() };
+            STORED_TOOLS.iter().take(taken).for_each(|&tool| state.store[tool as usize] = true);
+            building(&mut w, STORAGE_AREA, 40, RoleKind::Storage(state));
+            assert_eq!(turn(&mut w, &mut engine(id)), wanted, "{taken} tools, free pile: {free_pile}");
+        }
+    }
+
+    #[test]
+    fn a_finished_storage_area_is_set_to_the_tools() {
+        let mut w = world();
+        let id = building(&mut w, STORAGE_AREA, 40, RoleKind::Storage(Default::default()));
+        let mut state = State::new(&w, ECO, 1);
+        let mut queue = EventQueue::default();
+        queue.push(AiEvent { kind: 6, player: 1, a: id, b: 0 });
+        poll_events(&mut Engine::default(), &mut World2 { world: &mut w, state: &mut state, queue: &mut queue });
+        let chosen: Vec<u32> = w.ai.orders.iter().filter(|o| o.kind == 5044 && o.lparam == 1).map(|o| o.wparam & 0xffff).collect();
+        assert_eq!(chosen, STORED_TOOLS.map(|tool| tool as u32));
+    }
+
+    /// A place for a storage area scores by its way to the smith alone, however crowded it is.
+    #[test]
+    fn a_storage_area_is_placed_near_the_toolsmith() {
+        let mut w = world();
+        let e = Engine::default();
+        let mut state = State::new(&w, ECO, 1);
+        let mut queue = EventQueue::default();
+        let mut m = World2 { world: &mut w, state: &mut state, queue: &mut queue };
+        let smithy = (30 << 16) + 30;
+        let mut score = |x: i32, crowd| scores::place_score(&e, &mut m, STORAGE_AREA, (30 << 16) + x, smithy, smithy, true, crowd);
+        assert!(score(33, 0) > score(45, 0));
+        assert_eq!(score(33, 0), score(33, 100));
+        assert!(score(63, 0) > 0);
+    }
 }

@@ -6,9 +6,12 @@
 //! bitmap, a breadth-first walk over the eco-sector's cells, the accepted cells and a quadtree
 //! of places (0x450fa0 and the 0x452xxx..0x457xxx helpers).
 
+use s4_formats::gamedata::defines::Good;
+
 use super::places;
 use crate::World;
 use crate::ai::{AiEvent, EventQueue};
+use crate::buildings::{production, storage};
 
 /// One cell record of a resource or class query (12 bytes, pushed by 0x452050 / 0x451f90).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,7 +171,15 @@ pub trait Manager {
     fn storage_space(&mut self, id: i32, good: i32) -> i32;
     /// 0x150 0x451d60 + `CAIEventQueue::Get(rec, 1)` (0x436ec0): the next event.
     fn next_event(&mut self) -> Option<AiEvent>;
+    /// Added by s4rs: the products lying at the workshop `id`.
+    fn waiting_products(&mut self, id: i32) -> u32;
+    /// Added by s4rs: whether the storage area `id` serves the tools: one still being built will,
+    /// a finished one must take every tool and have a pile with no good on it.
+    fn serves_tools(&mut self, id: i32) -> bool;
 }
+
+/// Added by s4rs: the goods a tool storage takes.
+pub const STORED_TOOLS: [Good; 7] = [Good::HAMMER, Good::SHOVEL, Good::AXE, Good::SAW, Good::PICKAXE, Good::ROD, Good::SCYTHE];
 
 /// `CEcoManager`'s own data (+4.. of the 0x3fbc8 bytes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -323,6 +334,18 @@ impl World2<'_> {
 }
 
 impl Manager for World2<'_> {
+    fn waiting_products(&mut self, id: i32) -> u32 {
+        production::waiting_products(self.world, id as u16)
+    }
+
+    fn serves_tools(&mut self, id: i32) -> bool {
+        if self.progress(id) < 100 {
+            return true;
+        }
+        let id = id as u16;
+        STORED_TOOLS.iter().all(|&tool| storage::takes(self.world, id, tool as u8)) && storage::next_free_pile(self.world, id) != 0
+    }
+
     fn scan(&mut self, t: i32) -> i32 {
         places::scan(self, t)
     }

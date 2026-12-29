@@ -9,6 +9,8 @@ use super::places::Place;
 use super::tasks::{self, cell, dist, is_border};
 use crate::sfloat::Sf;
 
+const STORAGE_AREA: i32 = crate::buildings::storage::STORAGE_AREA as i32;
+
 /// 0x64cc00 `(good)`: the building type of the first record (table order) producing the good
 /// (record word 8); 0 for none or good 0.
 pub fn producer(good: i32) -> i32 {
@@ -177,7 +179,9 @@ pub fn crowding(e: &Engine, m: &mut dyn Manager, t: i32, x: i32, y: i32) -> i32 
 ///   distance to `near`;
 /// * castles / towers (0x2e, 0x2f): 1000 − 3 · `crowd`, −1000 per own castle nearer than 20,
 ///   −5 · the distance to `far`;
-/// * residences, 0x18, 0x2c: 1000 − 80 · `crowd`.
+/// * residences, 0x18, 0x2c: 1000 − 80 · `crowd`;
+/// * storage areas (added by s4rs, for the tools of a blocked toolsmith): 1000 − distance to
+///   `near`.
 #[allow(clippy::too_many_arguments)]
 pub fn place_score(e: &Engine, m: &mut dyn Manager, t: i32, pos: i32, near: i32, far: i32, flag: bool, crowd: i32) -> i32 {
     let hd = |a: i32, b: i32| dist(a, b);
@@ -245,6 +249,8 @@ pub fn place_score(e: &Engine, m: &mut dyn Manager, t: i32, pos: i32, near: i32,
             v - 5 * crate::spiral::grid_distance(fx - x, fy - y)
         }
         0x18 | 0x28..=0x2a | 0x2c => 1000 - 80 * crowd,
+        // Added by s4rs: a storage area needs no room around it, so only the way to `near` counts.
+        STORAGE_AREA => (1000 - hd(near, pos)).max(1),
         _ => 0,
     }
 }

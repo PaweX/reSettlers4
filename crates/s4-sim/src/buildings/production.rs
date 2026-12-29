@@ -21,6 +21,9 @@ const FLAG_WORKING: u32 = 0x1000;
 /// Pile entity flag 0x10, set by `LockPiles(true)` (0x54d9e0).
 const PILE_LOCKED: u32 = 0x10;
 
+/// A workshop with this many products waiting at it starts no new one.
+pub const PRODUCT_LIMIT: u32 = 8;
+
 /// `CProductionBuildingRole` (+0x17c product, +0x17d last order index, +0x180 product piles,
 /// +0x18c delivery piles, +0x198 the product goods in product-pile order).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -119,6 +122,11 @@ fn amount(world: &World, pile: u16) -> u32 {
     crate::pile::get(world, pile).map_or(0, |p| p.amount as u32)
 }
 
+/// The products lying at the workshop `id`, of all kinds; [`PRODUCT_LIMIT`] of them stop it.
+pub fn waiting_products(world: &World, id: u16) -> u32 {
+    state(world, id).map_or(0, |s| s.products.iter().map(|&p| amount(world, p)).sum())
+}
+
 /// 0x54ce20: the product of the next cycle from the eco-sector's orders at the ensign (toolsmith:
 /// tool orders round robin from +0x17d; weaponsmith: weapon orders, else the weapon percentages),
 /// sim's `eco::choose_product`. Sets +0x17c / +0x17d.
@@ -163,7 +171,7 @@ pub fn logic_update(world: &mut World, id: u16) {
             let working = world.entities.by_index(id as u32).is_some_and(|e| e.flags & FLAG_WORKING != 0);
             let home = super::role(world, id).is_some_and(|r| r.base.worker_in_house);
             let Some(s) = state(world, id) else { return };
-            let room = s.products.iter().map(|&p| amount(world, p)).sum::<u32>() <= 7;
+            let room = waiting_products(world, id) < PRODUCT_LIMIT;
             let material = s.delivery.iter().all(|&p| amount(world, p) != 0);
             if !(home && working && room && material && choose_product(world, id)) {
                 world.register_for_logic_update(id, 31);

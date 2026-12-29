@@ -61,6 +61,11 @@ pub fn eco_of_building(world: &World, id: u16) -> u16 {
     }
 }
 
+/// Whether the storage area `id` is set to take `good`.
+pub fn takes(world: &World, id: u16, good: u8) -> bool {
+    state(world, id).is_some_and(|s| s.store.get(good as usize).copied().unwrap_or(false))
+}
+
 /// 0x551060 `(good)` (the eco-sector AI's manager slot 0x144): over the storage's piles, a free
 /// one (trade role 0) counts 8, one holding or awaiting `good` (role 1 or 2) `8 − coming −
 /// amount`. Not a storage: 0 [inf: the release would read another role's fields].
