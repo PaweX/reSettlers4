@@ -66,6 +66,29 @@ pub mod flag {
     pub const DT_IGNORE_FIGHTERS: u32 = 0x4000_0000;
 }
 
+/// Switches which map scripts set like a variable, with `AI.SetPlayerVar(player, name, easy,
+/// normal, hard)`: 0 turns the behaviour off, anything else leaves it on. An addition to the
+/// original game. They live in free bits of the record's flags, so the savegame format does not
+/// change. A set bit means "off", therefore every behaviour is on unless a script says otherwise.
+pub mod switch {
+    /// Bits of one switch: one per level (easy, normal, hard).
+    pub const LEVELS: u32 = 3;
+
+    /// One switch: the name a script uses and the first of its `LEVELS` bits.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Switch {
+        pub name: &'static str,
+        pub first_bit: u32,
+    }
+
+    /// The computer player defends itself against the Dark Tribe.
+    pub const DEFEND_AGAINST_DARK_TRIBE: Switch = Switch { name: "DefendAgainstDarkTribe", first_bit: 16 };
+    /// The computer player helps its allies against the Dark Tribe.
+    pub const HELP_ALLIES_AGAINST_DARK_TRIBE: Switch = Switch { name: "HelpAlliesAgainstDarkTribe", first_bit: DEFEND_AGAINST_DARK_TRIBE.first_bit + LEVELS };
+
+    pub const ALL: [Switch; 2] = [DEFEND_AGAINST_DARK_TRIBE, HELP_ALLIES_AGAINST_DARK_TRIBE];
+}
+
 /// 0x15aa090 (0x43da20).
 pub fn default_columns() -> [[i32; VARS]; COLUMNS] {
     let mut c = [[0; VARS]; COLUMNS];
@@ -101,6 +124,12 @@ impl Record {
     pub fn get(&self, i: usize) -> i32 {
         self.columns.get(self.level as usize).and_then(|c| c.get(i)).copied().unwrap_or(0)
     }
+
+    /// Whether `switch` is on at the record's level.
+    pub fn is_on(&self, switch: switch::Switch) -> bool {
+        let level = self.level.clamp(1, switch::LEVELS as i32) as u32;
+        self.flags & (1 << (switch.first_bit + level - 1)) == 0
+    }
 }
 
 /// The nine records (player 0..8).
@@ -129,6 +158,11 @@ impl PlayerVars {
     /// The value of variable `i` for `player` at its level (0 outside 0..=8).
     pub fn get(&self, player: u8, i: usize) -> i32 {
         self.records.get(player as usize).map_or(0, |r| r.get(i))
+    }
+
+    /// Whether `switch` is on for `player` at its level (on outside 0..=8).
+    pub fn is_on(&self, player: u8, switch: switch::Switch) -> bool {
+        self.records.get(player as usize).is_none_or(|r| r.is_on(switch))
     }
 
     /// 0x434630 / the game start: player 1..=8, the level as given (the release keeps any value
@@ -160,13 +194,18 @@ impl PlayerVars {
     /// then a missing normal copies easy and a missing hard copies normal (only when easy is
     /// set). The call does nothing unless all three end up ≥ 0. Player 0 sets columns 1..3 of
     /// players 1..=8; another player must be 1..=8 and in the game (`in_game`). Unknown names
-    /// are ignored.
+    /// are ignored. The names of [`switch`] follow the same rules.
     pub fn set_player_var(&mut self, player: i32, name: &str, easy: i32, normal: i32, hard: i32, in_game: impl Fn(u8) -> bool) {
         if !(player == 0 || ((1..=8).contains(&player) && in_game(player as u8))) {
             return;
         }
-        let Some(i) = var_index(name) else { return };
-        let (_, min, max, _) = VAR_TABLE[i];
+        let switch = switch::ALL.iter().find(|s| s.name.eq_ignore_ascii_case(name)).copied();
+        let index = var_index(name);
+        let (min, max) = match (switch, index) {
+            (Some(_), _) => (0, 1),
+            (None, Some(i)) => (VAR_TABLE[i].1, VAR_TABLE[i].2),
+            (None, None) => return,
+        };
         let clamp = |v: i32| if v < 0 { v } else { v.clamp(min, max) };
         let (e, mut n, mut h) = (clamp(easy), clamp(normal), clamp(hard));
         if e >= 0 {
@@ -183,9 +222,21 @@ impl PlayerVars {
         let players: Vec<usize> = if player == 0 { (1..=8).collect() } else { vec![player as usize] };
         for p in players {
             let r = &mut self.records[p];
-            r.columns[1][i] = e;
-            r.columns[2][i] = n;
-            r.columns[3][i] = h;
+            if let Some(i) = index {
+                r.columns[1][i] = e;
+                r.columns[2][i] = n;
+                r.columns[3][i] = h;
+            }
+            if let Some(switch) = switch {
+                for (level, value) in [e, n, h].into_iter().enumerate() {
+                    let bit = 1 << (switch.first_bit + level as u32);
+                    if value == 0 {
+                        r.flags |= bit;
+                    } else {
+                        r.flags &= !bit;
+                    }
+                }
+            }
         }
     }
 }
@@ -212,5 +263,24 @@ mod tests {
         v.set_player_var(3, "AttackMode", 0, 0, 0, |p| p != 3);
         assert_eq!(v.records[3].columns[1][0], 2);
         assert_eq!(v.get(1, var::DT_MANA_PER_SPHERE), 5);
+    }
+
+    #[test]
+    fn switches_are_on_until_a_script_turns_them_off() {
+        use switch::{DEFEND_AGAINST_DARK_TRIBE as DEFEND, HELP_ALLIES_AGAINST_DARK_TRIBE as HELP};
+        let mut v = PlayerVars::default();
+        let all = |_| true;
+        assert!(v.is_on(2, DEFEND) && v.is_on(2, HELP));
+        // One value for all levels, as with the variables; other players are untouched.
+        v.set_player_var(2, "defendagainstdarktribe", 0, -1, -1, all);
+        assert!(!v.is_on(2, DEFEND) && v.is_on(2, HELP) && v.is_on(3, DEFEND));
+        // Each level by itself; player 0 means players 1..8.
+        v.set_player_var(0, "HelpAlliesAgainstDarkTribe", 1, 0, 1, all);
+        for (level, on) in [(1, true), (2, false), (3, true)] {
+            v.set_level_unchecked(3, level);
+            assert_eq!(v.is_on(3, HELP), on, "level {level}");
+        }
+        v.set_player_var(2, "DefendAgainstDarkTribe", 1, 1, 1, all);
+        assert!(v.is_on(2, DEFEND));
     }
 }

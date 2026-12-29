@@ -4,6 +4,7 @@
 //! against: every choice the code alone does not settle is marked [inf].
 
 use crate::World;
+use crate::ai::vars::switch;
 
 /// The sector AI's walking sector (+0x100).
 fn sector_of(world: &World, p: u8, s: u8) -> u16 {
@@ -912,7 +913,7 @@ fn enemy_warrior_in_sight(world: &World, p: u8, x: i32, y: i32, radius: i32) -> 
 
 /// The 16×16 cells with dark land, when a hostile Dark Tribe player is there to use it.
 fn hostile_dark_cells(world: &World, p: u8) -> Vec<(i32, i32)> {
-    if !(1..=8u8).any(|q| world.alliances.hostile(p, q) && world.race_of(q) == 3) {
+    if !world.ai.vars.is_on(p, switch::DEFEND_AGAINST_DARK_TRIBE) || !(1..=8u8).any(|q| world.alliances.hostile(p, q) && world.race_of(q) == 3) {
         return Vec::new();
     }
     let side = (world.grid.size() >> 4) as i32;
@@ -1062,16 +1063,20 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
 
     // Enemy units first: gardeners retreat and the soldiers attack together.
     let gar_members = tfs::members(world, r_gar);
-    let mut threats = dark_threats(world, p, p, sector, &DARK_UNITS, &gar_members, &zones);
+    // Map scripts may forbid the defence; gardeners which already work then walk home and are
+    // dismissed, as when nothing is left to clear.
+    let defends = world.ai.vars.is_on(p, switch::DEFEND_AGAINST_DARK_TRIBE);
+    let mut threats = if defends { dark_threats(world, p, p, sector, &DARK_UNITS, &gar_members, &zones) } else { Vec::new() };
     // Without dark land or fighting of its own, the player helps a neighbouring ally.
     let mut land = p;
     let bases = bases(world, p, s);
-    let mut safe_targets = dark_targets(world, p, sector, &bases, &zones);
+    let mut safe_targets = if defends { dark_targets(world, p, sector, &bases, &zones) } else { Vec::new() };
     let was_helping = extra[EXTRA_HELPING] != 0;
     extra[EXTRA_HELPING] = 0;
     // Help is started only with coal and iron in stock and soldiers to spare; once under way it
     // goes on as long as the soldiers suffice.
-    if threats.is_empty() && safe_targets.is_empty() && !busy_fighting(world, p, s) && (was_helping || economy_can_spare_help(world, p)) {
+    let helps = world.ai.vars.is_on(p, switch::HELP_ALLIES_AGAINST_DARK_TRIBE);
+    if helps && threats.is_empty() && safe_targets.is_empty() && !busy_fighting(world, p, s) && (was_helping || economy_can_spare_help(world, p)) {
         let allies = neighbour_allies(world, p, sector);
         let soldiers = available_escort(world, p, s) - if was_helping { 0 } else { HELP_SPARE_SOLDIERS };
         if let Some(&ally) = allies.iter().find(|&&q| !dark_threats(world, p, q, sector, &[SHAMAN], &[], &zones).is_empty()) {
@@ -1433,6 +1438,14 @@ mod tests {
         crate::warmap::add(&mut w, enemy);
         garrison_bowmen(&mut w, 1, 0, 100 + GARRISON_PERIOD);
         assert_eq!(bow_wish(&w, tower), 2);
+    }
+
+    #[test]
+    fn a_script_can_forbid_the_defence() {
+        let (mut w, tower) = world_with_tower(12, true);
+        w.ai.vars.set_player_var(1, "DefendAgainstDarkTribe", 0, -1, -1, |_| true);
+        garrison_bowmen(&mut w, 1, 0, 100);
+        assert_eq!(bow_wish(&w, tower), 0);
     }
 
     #[test]
