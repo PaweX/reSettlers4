@@ -333,10 +333,13 @@ const DARK_FORTRESS: i32 = 51;
 const MUSHROOM_FARM: usize = 49;
 /// Bowman settler types, one per level.
 const BOWMEN: [u16; 3] = [32, 33, 34];
-/// A military building this close to dark land gets a full garrison of bowmen.
-const DARK_FRONT_DISTANCE: i32 = 60;
-/// Ticks between two rounds of filling and releasing towers, about ten minutes of game time.
-const GARRISON_PERIOD: u32 = 8400;
+/// Ticks between two rounds of filling and releasing towers, about five minutes of game time.
+const GARRISON_PERIOD: u32 = 4200;
+/// How far, in percent of its sight, a military building of an easy computer player watches for
+/// reasons to take a full garrison.
+const EASY_GARRISON_REACH_PERCENT: i32 = 120;
+/// The same for the stronger computer players.
+const HARD_GARRISON_REACH_PERCENT: i32 = 150;
 /// Free bowmen which stay out of the towers for other duties.
 const BOWMEN_RESERVE: i32 = 10;
 const MAX_GARDENER_GROUPS: usize = 3;
@@ -911,7 +914,8 @@ fn enemy_warrior_in_sight(world: &World, p: u8, x: i32, y: i32, radius: i32) -> 
     })
 }
 
-/// The 16×16 cells with dark land, when a hostile Dark Tribe player is there to use it.
+/// The 16×16 cells with dark land, when a hostile Dark Tribe player is there to use it and the
+/// player may defend itself against it.
 fn hostile_dark_cells(world: &World, p: u8) -> Vec<(i32, i32)> {
     if !world.ai.vars.is_on(p, switch::DEFEND_AGAINST_DARK_TRIBE) || !(1..=8u8).any(|q| world.alliances.hostile(p, q) && world.race_of(q) == 3) {
         return Vec::new();
@@ -920,35 +924,78 @@ fn hostile_dark_cells(world: &World, p: u8) -> Vec<(i32, i32)> {
     (0..side).flat_map(|cy| (0..side).map(move |cx| (cx, cy))).filter(|&(cx, cy)| world.animals.cells.get(cx, cy).dark() > 0).collect()
 }
 
-/// Whether one of the dark `cells` is within `DARK_FRONT_DISTANCE` of `(x, y)`.
-fn near_dark_land(cells: &[(i32, i32)], x: i32, y: i32) -> bool {
+/// Whether a node of dark land is within `radius` of `(x, y)`. `cells` are the 16×16 cells which
+/// have dark land at all; only a cell which the radius cuts in part is searched node by node.
+fn dark_land_within(world: &World, cells: &[(i32, i32)], x: i32, y: i32, radius: i32) -> bool {
+    let distance = |nx: i32, ny: i32| crate::spiral::grid_distance(x - nx, y - ny);
     cells.iter().any(|&(cx, cy)| {
-        let (nx, ny) = (x.clamp(cx * 16, cx * 16 + 15), y.clamp(cy * 16, cy * 16 + 15));
-        crate::spiral::grid_distance(x - nx, y - ny) <= DARK_FRONT_DISTANCE
+        let (left, top) = (cx * 16, cy * 16);
+        let (right, bottom) = (left + 15, top + 15);
+        if distance(x.clamp(left, right), y.clamp(top, bottom)) > radius {
+            return false;
+        }
+        // The distance is largest in a corner: with all four inside, the whole cell is.
+        [(left, top), (right, top), (left, bottom), (right, bottom)].iter().all(|&(nx, ny)| distance(nx, ny) <= radius)
+            || (top..=bottom).any(|ny| {
+                (left..=right).any(|nx| distance(nx, ny) <= radius && world.grid.checked_index(nx, ny).is_some_and(|n| world.layers.flags[n] & crate::grid::flag::GRADIENT_40 != 0))
+            })
     })
 }
 
-/// Fills the bowman places of the manned towers and castles near dark land, as far as there are
-/// free bowmen above `BOWMEN_RESERVE`. Away from dark land the earlier wish comes back and the
-/// extra bowmen leave, unless enemy warriors are within its sight. The buildings call and release
-/// the soldiers themselves. Both happen at
-/// most once per `GARRISON_PERIOD`.
+/// How far from a military building of `kind` player `p` looks for reasons to fill it.
+fn garrison_reach(world: &World, p: u8, kind: u16) -> i32 {
+    let level = world.ai.vars.records.get(p as usize).map_or(0, |r| r.level);
+    let percent = if level <= 1 { EASY_GARRISON_REACH_PERCENT } else { HARD_GARRISON_REACH_PERCENT };
+    tower_sight(kind) * percent / 100
+}
+
+/// A manned military building, as the reasons for a full garrison see it.
+#[derive(Clone, Copy)]
+struct Garrison {
+    /// The position of its flag.
+    x: i32,
+    y: i32,
+    /// `garrison_reach` of the building.
+    reach: i32,
+}
+
+/// Keeps the bowman places of the military buildings full as long as there is a reason for it.
+/// Further reasons (a hostile border, say) belong here, so that one reason does not empty a
+/// building which another one still needs. Today the only reason is dark land within reach.
 fn garrison_bowmen(world: &mut World, p: u8, s: u8, now: u32) {
+    fill_garrisons(world, p, s, now, |world| {
+        let cells = hostile_dark_cells(world, p);
+        move |world: &World, at: Garrison| dark_land_within(world, &cells, at.x, at.y, at.reach)
+    });
+}
+
+/// Fills the bowman places of the wanted manned towers and castles, as far as there are free
+/// bowmen above `BOWMEN_RESERVE`. In a building which is not wanted any more the earlier wish
+/// comes back and the extra bowmen leave, unless enemy warriors are within its sight. The
+/// buildings call and release the soldiers themselves. Both happen at most once per
+/// `GARRISON_PERIOD`; `reasons` is only asked then, and returns the test for one building.
+fn fill_garrisons<W>(world: &mut World, p: u8, s: u8, now: u32, reasons: impl FnOnce(&World) -> W)
+where
+    W: Fn(&World, Garrison) -> bool,
+{
     use crate::buildings::military;
-    let cells = hostile_dark_cells(world, p);
     let (last, mut garrisons) = load_garrisons(world, p, s);
-    let too_soon = last.is_some_and(|last| now.wrapping_sub(last) < GARRISON_PERIOD);
-    if (cells.is_empty() && garrisons.is_empty()) || too_soon {
+    if last.is_some_and(|last| now.wrapping_sub(last) < GARRISON_PERIOD) {
         return;
     }
+    let wants = reasons(world);
+    let wanted = |world: &World, building: u16, x: i32, y: i32| {
+        let kind = world.entities.by_index(u32::from(building)).map_or(0, |e| e.kind);
+        wants(world, Garrison { x, y, reach: garrison_reach(world, p, kind) })
+    };
     let sector = super::sector::sector_of(world, p, s);
     let all: Vec<u16> = TOWERS.iter().flat_map(|&kind| world.building_list(p as i32, kind)).collect();
     // First the release: drop the buildings which are gone and give back the earlier wish of
-    // those away from dark land. Their surplus bowmen can fill other towers in the same round.
+    // those not wanted any more. Their surplus bowmen can fill other towers in the same round.
     let mut released = 0;
     garrisons.retain(|&(building, earlier)| {
         let Some(flag) = super::sector::ensign(world, building).filter(|_| all.contains(&building)) else { return false };
-        if near_dark_land(&cells, flag.x(), flag.y()) {
+        if wanted(world, building, flag.x(), flag.y()) {
             return true;
         }
         // No bowmen leave a building which sees enemy warriors.
@@ -983,7 +1030,7 @@ fn garrison_bowmen(world: &mut World, p: u8, s: u8, now: u32) {
             break;
         }
         let Some(flag) = super::sector::ensign(world, building) else { continue };
-        if super::sector::sector_at(world, flag.x(), flag.y()) != sector || !near_dark_land(&cells, flag.x(), flag.y()) {
+        if super::sector::sector_at(world, flag.x(), flag.y()) != sector || !wanted(world, building, flag.x(), flag.y()) {
             continue;
         }
         let Some(state) = military::state(world, building) else { continue };
@@ -1015,7 +1062,8 @@ fn garrison_bowmen(world: &mut World, p: u8, s: u8, now: u32) {
 /// * With no dark land and no fighting of its own, it helps an ally whose settlement borders its
 ///   own on the same landmass: against Dark Tribe units when shamans are among them, else by
 ///   clearing the ally's dark land.
-/// * Manned towers and castles near dark land are filled with bowmen (`garrison_bowmen`).
+/// * Manned towers and castles with dark land within reach are filled with bowmen
+///   (`garrison_bowmen`).
 /// * Gardeners (type 50) go from slot 7 to reservoir 6; more are recruited (5039) when carriers
 ///   are plentiful and no diggers or builders are wanted, with shovels ordered when missing
 ///   (5033): 5, 10, 15, 20 or 30 by the number of dark 16×16 cells.
@@ -1383,6 +1431,7 @@ mod tests {
     fn towers_are_filled_once_per_period() {
         let (mut w, tower) = world_with_tower(12, true);
         garrison_bowmen(&mut w, 1, 0, 100);
+        assert_eq!(bow_wish(&w, tower), 2);
         crate::buildings::military::set_bow_wish(&mut w, tower, 0);
         garrison_bowmen(&mut w, 1, 0, 100 + GARRISON_PERIOD - 1);
         assert_eq!(bow_wish(&w, tower), 0);
@@ -1420,8 +1469,8 @@ mod tests {
         w.buildings.roles.insert(far, Role { base: Default::default(), kind: RoleKind::Military(state) });
         store_garrisons(&mut w, 1, 0, 0, &[(far, 0)]);
         let size = w.grid.size() as i32;
-        w.layers.flags[(62 * size + 2) as usize] |= 4;
-        crate::animals::cells::dark_land_changed(&mut w, 2, 62);
+        w.layers.flags[(52 * size + 2) as usize] |= 4;
+        crate::animals::cells::dark_land_changed(&mut w, 2, 52);
         garrison_bowmen(&mut w, 1, 0, GARRISON_PERIOD);
         assert_eq!((bow_wish(&w, far), bow_wish(&w, near)), (0, 2));
     }
@@ -1446,6 +1495,21 @@ mod tests {
         w.ai.vars.set_player_var(1, "DefendAgainstDarkTribe", 0, -1, -1, |_| true);
         garrison_bowmen(&mut w, 1, 0, 100);
         assert_eq!(bow_wish(&w, tower), 0);
+    }
+
+    /// The sight of a small tower is 35: an easy player looks 42 nodes far, a stronger one 52.
+    #[test]
+    fn the_reach_of_a_tower_grows_with_the_level() {
+        for (level, x, wish) in [(1, 53, 2), (1, 54, 0), (2, 54, 2), (2, 63, 2)] {
+            let (mut w, tower) = world_with_tower(12, false);
+            w.ai.vars.set_level_unchecked(1, level);
+            // The flag of the tower is at (11, 11).
+            let size = w.grid.size() as i32;
+            w.layers.flags[(11 * size + x) as usize] |= 4;
+            crate::animals::cells::dark_land_changed(&mut w, x, 11);
+            garrison_bowmen(&mut w, 1, 0, 100);
+            assert_eq!(bow_wish(&w, tower), wish, "level {level}, dark land at x {x}");
+        }
     }
 
     #[test]
