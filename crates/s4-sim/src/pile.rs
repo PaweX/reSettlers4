@@ -671,7 +671,7 @@ pub fn logic_update(w: &mut World, id: u16) {
     let Some(p) = data(w, id) else { return };
     match p.role {
         role::PRODUCTION => {
-            // A single remaining product must also be transported to storage.
+            // FIXED: A single remaining product must also be transported to storage.
             if available(w, id) > 0 {
                 let e = node_eco(w, id);
                 eco::request_space(w, e, id);
