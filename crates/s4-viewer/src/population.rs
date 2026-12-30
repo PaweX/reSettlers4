@@ -792,14 +792,14 @@ fn settler_unit(w: &World, idx: u16, e: &s4_sim::entity::Entity, s: &s4_sim::ent
 /// settler has VISIBLE (0x100): its job `+0x26`, frame `+0x24` and direction `+0x40`, at the
 /// role floats `+0x24/+0x28` as a **pixel** offset (zoom 1) from the building's anchor. The
 /// settler itself carries MAGIC_INVISIBLE from `SettlerEnter` (0x55a050 / 0x54ca90), so
-/// `CSettler::GetGfxInfo` never draws it. (`CWorkshopBuildingRole` 0x5592f0 does the same at a
-/// buildingInfo slot; that role is not ported.) The healer's hut (`CSimpleBuildingRole` 0x54f420,
+/// `CSettler::GetGfxInfo` never draws it. `CWorkshopBuildingRole` (0x5592f0)
+/// uses the same worker sub-sprite. The healer's hut (`CSimpleBuildingRole` 0x54f420,
 /// type 27) draws its healer the same way (0x581490).
 fn house_worker(w: &World, b: u16) -> Option<Unit> {
     use s4_sim::buildings::{Role, RoleKind};
     let Role { base, kind } = w.buildings.roles.get(&b)?;
     let healer = matches!(kind, RoleKind::Simple(_)) && w.entities.by_index(b as u32).is_some_and(|e| e.kind == 27);
-    if !(matches!(kind, RoleKind::WorkUp(_) | RoleKind::Production(_) | RoleKind::Mine(_)) || healer) {
+    if !(matches!(kind, RoleKind::WorkUp(_) | RoleKind::Production(_) | RoleKind::Mine(_) | RoleKind::Workshop(_)) || healer) {
         return None;
     }
     if !base.worker_in_house {
