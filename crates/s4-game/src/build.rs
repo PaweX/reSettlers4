@@ -109,7 +109,8 @@ impl BuildMode {
         let t = self.building?;
         let (x, y) = hover.map(|(x, y)| (x as u16, y as u16))?;
         let m = snap.markers.as_ref().filter(|m| m.building == t)?;
-        m.sites.iter().any(|s| (s.0, s.1) == (x, y)).then(|| (x, y, snap.population.races[self.player as usize], t, self.player))
+        let site = m.sites.iter().find(|s| (s.0, s.1) == (x, y))?;
+        Some((x, y, snap.population.races[self.player as usize], site.3.unwrap_or(t), self.player))
     }
 
     /// The markers to draw: the snapshot's, the one under the cursor highlighted.
@@ -119,7 +120,7 @@ impl BuildMode {
         let h = hover.map(|(x, y)| (x as u16, y as u16));
         m.sites
             .iter()
-            .map(|&(x, y, icon)| {
+            .map(|&(x, y, icon, _)| {
                 let icon = if Some((x, y)) != h {
                     icon
                 } else if icon == 74 {

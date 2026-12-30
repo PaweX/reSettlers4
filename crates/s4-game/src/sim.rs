@@ -69,7 +69,7 @@ pub struct Snapshot {
 #[derive(Debug)]
 pub struct Markers {
     pub building: u8,
-    pub sites: Vec<(u16, u16, u8)>,
+    pub sites: Vec<(u16, u16, u8, Option<u8>)>,
 }
 
 /// What the sim thread computes for the client besides the world: fog and build markers.
@@ -104,7 +104,7 @@ impl Extras {
     fn refresh_markers(&mut self, world: &World) {
         self.markers = self.query.map(|(player, building)| {
             let size = world.grid.size() as i32;
-            let sites = s4_sim::build::possible_sites(world, player, building, (0, 0), (size, size));
+            let sites = s4_sim::build::check::possible_sites_with_variants(world, player, building, (0, 0), (size, size));
             Arc::new(Markers { building, sites })
         });
     }
