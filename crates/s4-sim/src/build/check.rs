@@ -503,7 +503,12 @@ pub(crate) fn calc(world: &World, info: &BuildInfo, x: i32, y: i32, owner: u8, h
 /// of every node in `x0..x1 × y0..y1` (clamped to 4..size−5) where `player` may build `building`,
 /// as `(x, y, helper object)`: `10 + class − 1` (classes 1..=8), mines `74 + class − 1`. Nodes in
 /// 16×16 squares without any of the player's land are skipped, as the original does.
-pub fn possible_sites(world: &World, player: u8, building: u8, (x0, y0): (i32, i32), (x1, y1): (i32, i32)) -> Vec<(u16, u16, u8)> {
+pub fn possible_sites(world: &World, player: u8, building: u8, start: (i32, i32), end: (i32, i32)) -> Vec<(u16, u16, u8)> {
+    possible_sites_with_variants(world, player, building, start, end).into_iter().map(|(x, y, icon, _)| (x, y, icon)).collect()
+}
+
+/// Build markers with the resolved shoreline building type, when applicable.
+pub fn possible_sites_with_variants(world: &World, player: u8, building: u8, (x0, y0): (i32, i32), (x1, y1): (i32, i32)) -> Vec<(u16, u16, u8, Option<u8>)> {
     let size = world.grid.size() as i32;
     let lim = size - 5;
     let (x0, x1, y0, y1) = (x0.clamp(4, lim), x1.clamp(4, lim), y0.clamp(4, lim), y1.clamp(4, lim));
@@ -520,8 +525,10 @@ pub fn possible_sites(world: &World, player: u8, building: u8, (x0, y0): (i32, i
                 x = ((x + 16) & !15) + 1;
                 continue;
             }
-            if let CheckResult::Possible { class, .. } = check_for_build(world, x, y, player, building) {
-                out.push((x as u16, y as u16, base + class - 1));
+            let (result, _, resolved) = check_typed(world, x, y, player, player, building);
+            if let CheckResult::Possible { class, .. } = result {
+                let variant = matches!(building, 31 | 32).then_some(resolved);
+                out.push((x as u16, y as u16, base + class - 1, variant));
             }
             x += 1;
         }
