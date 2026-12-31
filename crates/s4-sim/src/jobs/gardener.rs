@@ -70,6 +70,12 @@ pub fn init_role(world: &mut World, i: u16) {
     }
 }
 
+/// Whether the gardener `i` is on a walk-only move order to `(x, y)`: walking there or waiting,
+/// without working.
+pub fn walks_only_to(world: &World, i: u16, x: i32, y: i32) -> bool {
+    job(world, i).is_some_and(|j| j.list_id == LIST_FORCE_WALK as i16 && j.destination == Y16X16::pack(x, y))
+}
+
 /// `CGardenerRole::GetNextJob` (0x579a40): the next task, the list starting over at its end.
 pub fn get_next_job(world: &mut World, i: u16) {
     if let Some(j) = job_mut(world, i) {
