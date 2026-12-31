@@ -2,8 +2,6 @@
 //! manager's events, the dispatch of the entries' virtuals, and every class except the problem
 //! solving ([`super::problems`]). Offsets are the release's object layout.
 
-use s4_formats::gamedata::defines::Good;
-
 use super::engine::{Data, Engine, rec};
 use super::manager::{Manager, STORED_TOOLS};
 use super::filter::{Entry as FEntry, Filter};
@@ -1687,7 +1685,8 @@ const TOOLSMITH: i32 = 0x15;
 const STORAGE_AREA: i32 = storage::STORAGE_AREA as i32;
 
 /// Whether the toolsmith `smithy` is blocked and a storage area for tools should be asked for:
-/// none in the eco-sector serves or is planned, and boards and stones lie free for one.
+/// none in the eco-sector serves or is planned. Materials are left to the building manager, as for
+/// every other requested building.
 fn tool_storage_wanted(e: &Engine, m: &mut dyn Manager, smithy: i32) -> bool {
     if m.waiting_products(smithy) < production::PRODUCT_LIMIT {
         return false;
@@ -1697,10 +1696,7 @@ fn tool_storage_wanted(e: &Engine, m: &mut dyn Manager, smithy: i32) -> bool {
     }
     let mut ids = Vec::new();
     m.buildings(STORAGE_AREA, &mut ids);
-    if ids.iter().any(|&id| m.serves_tools(id)) {
-        return false;
-    }
-    m.offered(Good::BOARD as i32) >= m.cost(STORAGE_AREA, 0) && m.offered(Good::STONE as i32) >= m.cost(STORAGE_AREA, 1)
+    !ids.iter().any(|&id| m.serves_tools(id))
 }
 
 /// Set the finished storage area `id` to take the tools.
@@ -2469,6 +2465,7 @@ fn expand_event_finish(e: &mut Engine, i: usize) {
 #[cfg(test)]
 mod tool_storage_tests {
     use super::*;
+    use s4_formats::gamedata::defines::Good;
     use crate::World;
     use crate::ai::{AiEvent, EventQueue};
     use crate::ai::eco::manager::{State, World2};
