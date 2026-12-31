@@ -385,6 +385,10 @@ const GATHER_RADIUS: i32 = 8;
 /// From this distance the force attacks without waiting for the rest.
 const ENGAGE_RADIUS: i32 = 12;
 
+/// How far from a squad of defenders a military building to guard is looked for after a fight,
+/// the same as for the original intruder hunters on their way back.
+const RETURN_SEARCH_RADIUS: i32 = 0x20;
+
 /// An ally is a neighbour when its settlement comes this close (tiles) to an own one.
 const NEIGHBOUR_DISTANCE: i32 = 8;
 
@@ -586,7 +590,8 @@ fn has_active_economy(world: &World, p: u8, eco: u16) -> bool {
 /// The eco-sectors where the player has soldiers outside its buildings, the Dark Tribe defence
 /// force apart, which only passes through.
 fn soldier_ecos(world: &World, p: u8, s: u8) -> Vec<u16> {
-    let defence = super::taskforce::members(world, super::player::TfRef::Force(p, s, super::sector::force::DARK_DEFENCE));
+    let mut defence = super::taskforce::members(world, super::player::TfRef::Force(p, s, super::sector::force::DARK_DEFENCE));
+    defence.extend(defenders(world, p, s));
     let mut ecos: Vec<u16> = super::player::settler_types(world.race_of(p))
         .iter()
         .flat_map(|&kind| crate::settler_lists::iter(world, p, kind))
@@ -851,6 +856,144 @@ fn available_escort(world: &World, p: u8, s: u8) -> i32 {
     n
 }
 
+/// The task forces of `kind` of the sector AI.
+fn squads_of_kind(world: &World, p: u8, s: u8, kind: i32) -> Vec<super::player::TfRef> {
+    use super::taskforce::{self as tfs, class};
+    tfs::list(world, p, s, class::SQUAD).into_iter().filter(|&t| tfs::kind_of_ref(world, t) == kind).collect()
+}
+
+/// The soldiers who fight off the Dark Tribe.
+fn defenders(world: &World, p: u8, s: u8) -> Vec<u16> {
+    squads_of_kind(world, p, s, super::attack::kind::DEFENDER).into_iter().flat_map(|t| super::taskforce::members(world, t)).collect()
+}
+
+/// Turns whole guard squads into defenders, the one nearest to `target` first, until there are
+/// `desired` of them or no guard squad is left.
+fn muster_squads(world: &mut World, p: u8, s: u8, target: (i32, i32), desired: i32) {
+    use super::taskforce as tfs;
+    let mut have = defenders(world, p, s).len() as i32;
+    if have >= desired {
+        return;
+    }
+    // A squad's distance is that of its first member; equal ones keep their list order, so that
+    // all computers of a network game pick the same squad.
+    let mut squads: Vec<_> = squads_of_kind(world, p, s, super::attack::kind::SQUAD)
+        .into_iter()
+        .filter_map(|t| {
+            let e = world.entities.by_index(u32::from(*tfs::members(world, t).first()?))?;
+            Some((crate::spiral::grid_distance(e.x() - target.0, e.y() - target.1), t))
+        })
+        .collect();
+    squads.sort_by_key(|&(distance, _)| distance);
+    for (_, squad) in squads {
+        if have >= desired {
+            return;
+        }
+        // Without an order the squad no longer walks back to its building.
+        tfs::order(world, squad, 0, 0, 0);
+        super::sector::set_kind(world, squad, super::attack::kind::DEFENDER);
+        have += tfs::count(world, squad);
+    }
+}
+
+/// Makes defenders of free soldiers when there are not enough guard squads.
+fn muster_free_soldiers(world: &mut World, p: u8, s: u8, desired: i32) {
+    use super::player::TfRef;
+    use super::taskforce as tfs;
+    let mut missing = desired - defenders(world, p, s).len() as i32;
+    let free: Vec<u16> = [2u8, 3, 4, 5].iter().flat_map(|&wt| tfs::members(world, TfRef::Slot(p, s, wt))).take(missing.max(0) as usize).collect();
+    if free.is_empty() {
+        return;
+    }
+    let Some(squad) = tfs::create(world, p, s, super::attack::kind::DEFENDER) else { return };
+    for m in free {
+        super::player::add_to(world, m, squad);
+        missing -= 1;
+        if missing <= 0 {
+            break;
+        }
+    }
+}
+
+/// After the fight the defenders guard a military building again: the one nearest to each squad.
+/// The squad agent spreads them over the other buildings from there.
+fn release_defenders(world: &mut World, p: u8, s: u8) {
+    use super::taskforce as tfs;
+    for squad in squads_of_kind(world, p, s, super::attack::kind::DEFENDER) {
+        let building = tfs::first_pos(world, squad).map_or(0, |at| super::attack::nearest_enemy_building(world, at.x(), at.y(), RETURN_SEARCH_RADIUS, crate::alliances::player_bit(p)).0);
+        super::sector::set_kind(world, squad, super::attack::kind::SQUAD);
+        // Without a building the squad agent breaks the squad up.
+        if building > 0 {
+            tfs::order(world, squad, 2, building.into(), 0);
+        }
+    }
+}
+
+/// The player's military buildings on the sector, each with the range of its sight.
+fn tower_watch(world: &World, p: u8, sector: u16) -> Vec<(i32, i32, i32)> {
+    TOWERS
+        .iter()
+        .flat_map(|&kind| world.building_list(p as i32, kind))
+        .filter_map(|b| {
+            let e = world.entities.by_index(u32::from(b)).filter(|e| e.flags & crate::entity::flag::DIED == 0)?;
+            let flag = super::sector::ensign(world, b).filter(|f| super::sector::sector_at(world, f.x(), f.y()) == sector)?;
+            Some((flag.x(), flag.y(), tower_sight(e.kind)))
+        })
+        .collect()
+}
+
+/// Fights off Dark Tribe units which attack the player, or else an ally: shamans first, with
+/// whole guard squads. An attack is seen from the military buildings and on settlement land;
+/// gardeners have no part in it. Runs with the intruder combat agent.
+pub(crate) fn defend_against_attack(world: &mut World, p: u8, s: u8) {
+    // Without a Dark Tribe unit on the map there is nothing to look for.
+    let any_unit = (1..=8u8)
+        .filter(|&q| world.race_of(q) == 3 && world.alliances.hostile(p, q))
+        .any(|q| DARK_UNITS.iter().any(|&kind| crate::settler_lists::iter(world, q, kind).next().is_some()));
+    if !any_unit {
+        release_defenders(world, p, s);
+        return;
+    }
+    let sector = super::sector::sector_of(world, p, s);
+    let zones = dark_danger_zones(world, p);
+    let fighting = !defenders(world, p, s).is_empty();
+    let attack_on = |world: &World, land: u8| dark_threats(world, p, s, land, sector, &DARK_UNITS, &tower_watch(world, land, sector), true, &zones);
+    let mut threats = if world.ai.vars.is_on(p, switch::DEFEND_AGAINST_DARK_TRIBE) { attack_on(world, p) } else { Vec::new() };
+    // An ally attacked by shamans is helped when the own land is in no need. Help is started only
+    // with coal and iron in stock and soldiers to spare; once under way it goes on as long as
+    // the fight lasts.
+    if threats.is_empty()
+        && world.ai.vars.is_on(p, switch::HELP_ALLIES_AGAINST_DARK_TRIBE)
+        && (fighting || (!busy_fighting(world, p, s) && economy_can_spare_help(world, p)))
+        && let Some(enemies) = neighbour_allies(world, p, sector)
+            .into_iter()
+            .map(|ally| attack_on(world, ally))
+            .find(|enemies| enemies.iter().any(|t| t.kind == SHAMAN))
+        && (fighting || available_escort(world, p, s) - HELP_SPARE_SOLDIERS >= (2 * enemies.len() as i32).max(MIN_STRIKE_FORCE))
+    {
+        threats = enemies;
+    }
+    let shamans: Vec<_> = threats.iter().filter(|t| t.kind == SHAMAN).map(|t| t.at).collect();
+    let targets = if shamans.is_empty() { positions(&threats) } else { shamans };
+    let Some(target) = nearest_target(&targets, super::sector::anchor(world, p, s)) else {
+        release_defenders(world, p, s);
+        return;
+    };
+    // More squads follow a fight under way only when half of the fighters are lost, so that one
+    // loss does not strip the next tower.
+    let wanted = (2 * threats.len() as i32).max(MIN_STRIKE_FORCE);
+    let needed = if fighting { wanted / 2 } else { wanted };
+    muster_squads(world, p, s, target, needed);
+    muster_free_soldiers(world, p, s, needed);
+    let force = defenders(world, p, s);
+    strike(world, p, s, &force, &targets);
+}
+
+/// The position among `targets` nearest to `from`, the first of equals.
+fn nearest_target(targets: &[(i32, i32)], from: (i32, i32)) -> Option<(i32, i32)> {
+    targets.iter().copied().min_by_key(|&(x, y)| crate::spiral::grid_distance(x - from.0, y - from.1))
+}
+
 /// Drop reservoir members that are no longer gardeners (turned back into carriers).
 fn prune_gardeners(world: &mut World, p: u8, s: u8) {
     let reservoir = super::player::TfRef::Force(p, s, super::sector::force::GARDENERS);
@@ -933,14 +1076,27 @@ fn return_defence_to_slots(world: &mut World, p: u8, s: u8) {
     super::squads::back_to_slots(world, p, s, escort);
 }
 
-/// Hostile Dark Tribe units of `kinds` on the sector that are on or near the defended land of
-/// `land` (`defended_land`), or close to one of `gardeners`. Those still inside their temple's
-/// aura are left alone.
+/// A Dark Tribe unit which is a threat.
+#[derive(Clone, Copy)]
+struct Threat {
+    /// Its settler type.
+    kind: u16,
+    /// Its position.
+    at: (i32, i32),
+}
+
+/// The positions of `threats`.
+fn positions(threats: &[Threat]) -> Vec<(i32, i32)> {
+    threats.iter().map(|t| t.at).collect()
+}
+
+/// Hostile Dark Tribe units of `kinds` on the sector within the range of one of the `watch`
+/// places `(x, y, range)` or, with `with_land`, on or near the defended land of `land`
+/// (`defended_land`). Those still inside their temple's aura are left alone.
 #[allow(clippy::too_many_arguments)]
-fn dark_threats(world: &World, p: u8, s: u8, land: u8, sector: u16, kinds: &[u16], gardeners: &[u16], zones: &[(i32, i32, i32)]) -> Vec<(i32, i32)> {
+fn dark_threats(world: &World, p: u8, s: u8, land: u8, sector: u16, kinds: &[u16], watch: &[(i32, i32, i32)], with_land: bool, zones: &[(i32, i32, i32)]) -> Vec<Threat> {
     // Looked up only when there is a unit at all.
     let held = std::cell::OnceCell::new();
-    let guarded: Vec<_> = gardeners.iter().filter_map(|&m| world.entities.by_index(m as u32).map(|e| (e.x(), e.y()))).collect();
     let mut threats = Vec::new();
     for q in 1..=8u8 {
         if !world.alliances.hostile(p, q) || world.race_of(q) != 3 {
@@ -954,9 +1110,9 @@ fn dark_threats(world: &World, p: u8, s: u8, land: u8, sector: u16, kinds: &[u16
                     continue;
                 }
                 let on_land = || super::squads::near_own_land(world, land, x, y) >= 0 && defended_land(world, land, x, y, held.get_or_init(|| soldier_ecos(world, p, s)));
-                let close = guarded.iter().any(|&(gx, gy)| crate::spiral::grid_distance(x - gx, y - gy) <= GARDENER_THREAT_RADIUS) || on_land();
+                let close = watch.iter().any(|&(wx, wy, range)| crate::spiral::grid_distance(x - wx, y - wy) <= range) || (with_land && on_land());
                 if close && !in_dark_aura(zones, x, y) {
-                    threats.push((x, y));
+                    threats.push(Threat { kind, at: (x, y) });
                 }
             }
         }
@@ -964,14 +1120,13 @@ fn dark_threats(world: &World, p: u8, s: u8, land: u8, sector: u16, kinds: &[u16
     threats
 }
 
-/// Sends the whole defence force after the threat nearest to the anchor, as one body: the soldiers
+/// Sends the soldiers of `force` after the threat nearest to the anchor, as one body: the soldiers
 /// first close up on the foremost one, and too small a force waits at home for more.
-fn strike(world: &mut World, p: u8, s: u8, threats: &[(i32, i32)]) {
-    let r = super::player::TfRef::Force(p, s, super::sector::force::DARK_DEFENCE);
+fn strike(world: &mut World, p: u8, s: u8, force: &[u16], threats: &[(i32, i32)]) {
     let (ax, ay) = super::sector::anchor(world, p, s);
     let distance = |a: (i32, i32), b: (i32, i32)| crate::spiral::grid_distance(a.0 - b.0, a.1 - b.1);
-    let Some(&target) = threats.iter().min_by_key(|&&t| distance(t, (ax, ay))) else { return };
-    let force: Vec<(u16, (i32, i32))> = super::taskforce::members(world, r).into_iter().filter_map(|m| world.entities.by_index(m as u32).map(|e| (m, (e.x(), e.y())))).collect();
+    let Some(target) = nearest_target(threats, (ax, ay)) else { return };
+    let force: Vec<(u16, (i32, i32))> = force.iter().filter_map(|&m| world.entities.by_index(m as u32).map(|e| (m, (e.x(), e.y())))).collect();
     let Some(&(_, front)) = force.iter().min_by_key(|&&(_, at)| distance(at, target)) else { return };
     let engaged = distance(front, target) <= ENGAGE_RADIUS;
     let gathered = force.iter().filter(|&&(_, at)| distance(at, front) <= GATHER_RADIUS).count();
@@ -1191,9 +1346,9 @@ where
 /// on the own territory of its settlements, outside the Dark Temple / Fortress auras.
 /// * Without a Dark Tribe player and dark land it sleeps `IDLE_NO_DARK_DELAY` ticks at cost 1
 ///   (event 0x1d, a node turned dark, wakes it).
-/// * While Dark Tribe units are on or near its settlements (or other land with its soldiers),
-///   gardeners stay home, none are recruited and one force of at least `MIN_STRIKE_FORCE`
-///   soldiers (two per enemy unit) goes after them.
+/// * Attacks are fought off by the soldiers alone (`defend_against_attack`, with the intruder
+///   combat agent); meanwhile no gardeners are recruited.
+/// * Gardeners with Dark Tribe units near them retreat while their escort fights.
 /// * Every `REVIEW_PERIOD` a review: gardeners (5039, all which the settlement can spare, at
 ///   most 30) and their shovels (5033) are ordered, by the number of dark 16×16 cells, and
 ///   groups without a target get one, spread apart and nearest to the towers.
@@ -1202,8 +1357,8 @@ where
 /// * Reservoir 0 holds two soldiers for each gardener; gardeners without them wait at home.
 ///   More than 10 active gardeners work in two or three groups.
 /// * With no dark land and no fighting of its own, it helps an ally whose territory borders its
-///   own on the same landmass: against Dark Tribe units when shamans are among them, else by
-///   clearing the ally's dark land. A strong player with several groups lends one to such an
+///   own on the same landmass: by clearing its dark land. (An ally attacked by shamans is helped
+///   by the soldiers, whether or not there is dark land.) A strong player with several groups lends one to such an
 ///   ally while clearing its own land.
 /// * Manned towers and castles with dark land within reach are filled with bowmen
 ///   (`garrison_bowmen`).
@@ -1214,6 +1369,8 @@ where
 pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     use super::player::TfRef;
     use super::taskforce as tfs;
+    // While the soldiers fight off an attack no gardeners are recruited.
+    let attacked = !defenders(world, p, s).is_empty();
     let mut extra = load_gardener_extra(world, p, s);
     let r_gar = TfRef::Force(p, s, super::sector::force::GARDENERS);
     let r_esc = TfRef::Force(p, s, super::sector::force::DARK_DEFENCE);
@@ -1250,27 +1407,13 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     let defends = world.ai.vars.is_on(p, switch::DEFEND_AGAINST_DARK_TRIBE);
     let helps = world.ai.vars.is_on(p, switch::HELP_ALLIES_AGAINST_DARK_TRIBE);
 
-    // Enemy units first: gardeners retreat and the soldiers attack together.
+    // Enemy units near the gardeners first: they retreat and their escort fights.
     let gar_members = tfs::members(world, r_gar);
-    let mut threats = if defends { dark_threats(world, p, s, p, sector, &DARK_UNITS, &gar_members, &zones) } else { Vec::new() };
+    let watch: Vec<(i32, i32, i32)> = gar_members.iter().filter_map(|&m| world.entities.by_index(u32::from(m))).map(|e| (e.x(), e.y(), GARDENER_THREAT_RADIUS)).collect();
+    let threats = if defends && !watch.is_empty() { positions(&dark_threats(world, p, s, p, sector, &DARK_UNITS, &watch, false, &zones)) } else { Vec::new() };
     let was_helping = extra[EXTRA_HELPING] != 0;
-    // An ally attacked by shamans is helped when the own land is in no need. Help is started only
-    // with coal and iron in stock and soldiers to spare; once under way it goes on as long as
-    // the soldiers suffice.
-    let may_help = helps && !busy_fighting(world, p, s) && (was_helping || economy_can_spare_help(world, p));
+    let may_help = helps && !attacked && !busy_fighting(world, p, s) && (was_helping || economy_can_spare_help(world, p));
     let spare_soldiers = available_escort(world, p, s) - if was_helping { 0 } else { HELP_SPARE_SOLDIERS };
-    let mut fights_for_ally = false;
-    let working_at_home = extra[EXTRA_LAND] == 0 && (0..MAX_GARDENER_GROUPS).any(|g| extra[EXTRA_GROUPS + g * 3] > 0);
-    if threats.is_empty() && may_help && !working_at_home {
-        let attacked = neighbour_allies(world, p, sector).into_iter().find(|&q| !dark_threats(world, p, s, q, sector, &[SHAMAN], &[], &zones).is_empty());
-        if let Some(ally) = attacked {
-            let enemies = dark_threats(world, p, s, ally, sector, &DARK_UNITS, &[], &zones);
-            if spare_soldiers >= (2 * enemies.len() as i32).max(MIN_STRIKE_FORCE) {
-                threats = enemies;
-                fights_for_ally = true;
-            }
-        }
-    }
     if !threats.is_empty() {
         let just_started = extra[EXTRA_THREAT] == 0;
         if owns_eco && wish > 0 {
@@ -1286,13 +1429,13 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
         }
         let desired = (2 * threats.len() as i32).max(MIN_STRIKE_FORCE).max(2 * tfs::count(world, r_gar).min(MAX_GARDENERS));
         fill_dark_defence(world, p, s, desired);
-        strike(world, p, s, &threats);
+        let escort = tfs::members(world, r_esc);
+        strike(world, p, s, &escort, &threats);
         // A new review and new work orders follow the fight; the targets are kept.
         extra[EXTRA_REVIEW_TICK] = 0;
         extra[EXTRA_ORDER_TICK] = 0;
         extra[EXTRA_CLEAN_REVIEWS] = 0;
         extra[EXTRA_THREAT] = 1;
-        extra[EXTRA_HELPING] = i32::from(fights_for_ally);
         store_gardener_extra(world, p, s, extra);
         return THREAT_CHECK_DELAY << 12;
     }
@@ -1300,9 +1443,10 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
     let fought = extra[EXTRA_THREAT] != 0;
     extra[EXTRA_THREAT] = 0;
 
-    let review = extra[EXTRA_REVIEW_TICK] == 0 || now.wrapping_sub(extra[EXTRA_REVIEW_TICK] as u32) >= REVIEW_PERIOD;
+    // The review, which also recruits, waits until the attack is over.
+    let review = !attacked && (extra[EXTRA_REVIEW_TICK] == 0 || now.wrapping_sub(extra[EXTRA_REVIEW_TICK] as u32) >= REVIEW_PERIOD);
     let has_targets = (0..MAX_GARDENER_GROUPS).any(|g| extra[EXTRA_GROUPS + g * 3] > 0);
-    if owns_eco && wish > 0 && carriers_to_spare(world, anchor_eco) <= 0 {
+    if owns_eco && wish > 0 && (attacked || carriers_to_spare(world, anchor_eco) <= 0) {
         super::send(world, 5039, p, wish_target, 0);
     }
 
@@ -1713,7 +1857,7 @@ mod tests {
         setup_normal_ai(&mut w, 1, 10, 10);
         let shaman = alloc_settler_for_ai(&mut w, 2, 12, 10, SHAMAN, 0);
         w.entities.by_index_mut(u32::from(shaman)).unwrap().flags |= crate::entity::flag::VISIBLE;
-        let threats = |w: &World| dark_threats(w, 1, 0, 1, 1, &[SHAMAN], &[], &[]).len();
+        let threats = |w: &World| dark_threats(w, 1, 0, 1, 1, &[SHAMAN], &[], true, &[]).len();
         assert_eq!(threats(&w), 1, "a settlement");
         // No diggers or builders: an outpost.
         w.economy.get_mut(1).unwrap().settlers[3] = 0;
@@ -1879,14 +2023,51 @@ mod tests {
             super::super::player::add_to(&mut w, soldier, squad);
         }
         let shaman = alloc_settler_for_ai(&mut w, 2, 30, 30, SHAMAN, 4);
-        assert_eq!(gardeners(&mut w, 1, 0, 100), THREAT_CHECK_DELAY << 12);
-        let force = TfRef::Force(1, 0, super::super::sector::force::DARK_DEFENCE);
-        assert_eq!(super::super::taskforce::count(&w, force), MIN_STRIKE_FORCE);
+        defend_against_attack(&mut w, 1, 0);
+        gardeners(&mut w, 1, 0, 100);
+        assert_eq!(defenders(&w, 1, 0).len(), 16, "the guard squad goes as a whole");
         assert!(!w.ai.orders.iter().any(|o| o.kind == 5039 || o.kind == 5033), "nothing is recruited under threat");
         // With the shaman gone, the gardening starts.
         w.entities.by_index_mut(u32::from(shaman)).unwrap().flags = 0;
+        defend_against_attack(&mut w, 1, 0);
         gardeners(&mut w, 1, 0, 200);
         assert!(w.ai.orders.iter().any(|o| o.kind == 5039));
+    }
+
+    #[test]
+    fn the_guard_squad_nearest_to_the_shamans_is_mustered_first() {
+        use super::super::taskforce as tfs;
+        let mut w = test_world(true);
+        setup_normal_ai(&mut w, 1, 10, 10);
+        let kind = super::super::attack::kind::SQUAD;
+        let [far, near] = [10, 28].map(|y| {
+            let squad = tfs::create(&mut w, 1, 0, kind).unwrap();
+            for k in 0..12 {
+                let soldier = alloc_settler_for_ai(&mut w, 1, 10 + k, y, 29, 2);
+                super::super::player::add_to(&mut w, soldier, squad);
+            }
+            squad
+        });
+        muster_squads(&mut w, 1, 0, (20, 30), MIN_STRIKE_FORCE);
+        assert_eq!(tfs::kind_of_ref(&w, near), super::super::attack::kind::DEFENDER);
+        assert_eq!(tfs::kind_of_ref(&w, far), kind);
+        assert_eq!(defenders(&w, 1, 0).len(), 12);
+        release_defenders(&mut w, 1, 0);
+        assert_eq!(tfs::kind_of_ref(&w, near), kind);
+        assert!(defenders(&w, 1, 0).is_empty());
+    }
+
+    #[test]
+    fn a_shaman_in_sight_of_a_tower_is_an_attack_even_off_the_own_land() {
+        let (mut w, tower) = world_with_tower(0, true);
+        let flag = super::super::sector::ensign(&w, tower).unwrap();
+        let sight = tower_sight(w.entities.by_index(u32::from(tower)).unwrap().kind);
+        let sector = super::super::sector::sector_at(&w, flag.x(), flag.y());
+        let watch = tower_watch(&w, 1, sector);
+        assert_eq!(watch, [(flag.x(), flag.y(), sight)]);
+        alloc_settler_for_ai(&mut w, 2, flag.x() + sight, flag.y(), SHAMAN, 4);
+        assert_eq!(dark_threats(&w, 1, 0, 1, sector, &[SHAMAN], &watch, false, &[]).len(), 1);
+        assert!(dark_threats(&w, 1, 0, 1, sector, &[SHAMAN], &[], false, &[]).is_empty());
     }
 
     #[test]
@@ -2061,9 +2242,8 @@ mod tests {
                 super::super::player::add_to(&mut w, soldier, TfRef::Slot(1, 0, 2));
             }
             alloc_settler_for_ai(&mut w, 2, 52, 30, SHAMAN, 4);
-            gardeners(&mut w, 1, 0, 100);
-            let force = TfRef::Force(1, 0, super::super::sector::force::DARK_DEFENCE);
-            assert_eq!(super::super::taskforce::count(&w, force), soldiers, "ally from {ally_from}");
+            defend_against_attack(&mut w, 1, 0);
+            assert_eq!(defenders(&w, 1, 0).len() as i32, soldiers, "ally from {ally_from}");
         }
     }
 

@@ -652,7 +652,13 @@ fn execute(world: &mut World, owner: Option<u8>, r: AgentRef, now: u32, _budget:
         // `CAIAgentGeologists` 0x431750, `CAIAgentIntruderCombat` 0x431bd0, `CAIAgentPioneers`
         // 0x432620.
         AgentRef::Sector(s, 3) if !dark => super::normal_agents::geologists(world, p, s, now),
-        AgentRef::Sector(s, 5) if !dark => super::squads::intruders(world, p, s),
+        // The intruder combat is where the settlement is defended, so the fight against Dark
+        // Tribe attacks (an addition) runs here too, first: it takes whole squads, before the
+        // hunters pick single swordsmen out of them.
+        AgentRef::Sector(s, 5) if !dark => {
+            super::normal_agents::defend_against_attack(world, p, s);
+            super::squads::intruders(world, p, s)
+        }
         AgentRef::Sector(s, 7) if !dark => super::normal_agents::pioneers(world, p, s, now),
         // `CAIAgentGlobalSuicideMission` 0x433210 (normal player AIs; the Dark Tribe's has the
         // same class).

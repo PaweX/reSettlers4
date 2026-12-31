@@ -42,6 +42,9 @@ pub mod kind {
     pub const SQUAD: i32 = 5;
     /// A squad attacking (0x42f620).
     pub const ATTACKER: i32 = 6;
+    /// A guard squad which fights off the Dark Tribe (an addition; the release exe makes no task
+    /// force of type 7). No agent of the original AI takes its soldiers or orders.
+    pub const DEFENDER: i32 = 7;
     /// Priests (class 3).
     pub const PRIESTS: i32 = 8;
 }
