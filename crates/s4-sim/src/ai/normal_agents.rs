@@ -626,12 +626,14 @@ fn defended_land(world: &World, land: u8, x: i32, y: i32, held: &[u16]) -> bool 
 }
 
 /// A walkable dark node on `sector` that the gardeners should clear: own land of a settlement,
-/// outside the auras.
+/// outside the auras. As for the gardener's job, nothing may stand on it, unless a gardener has
+/// reserved it and is working there.
 fn workable(world: &World, p: u8, x: i32, y: i32, sector: u16, zones: &[(i32, i32, i32)]) -> bool {
     let Some(n) = world.grid.checked_index(x, y) else { return false };
     let f = world.layers.flags[n];
     f & 4 != 0
         && f & 1 == 0
+        && (world.layers.map_object[n] == 0 || f & crate::jobs::gardener::RESERVED != 0)
         && world.tiling.sector_of(n) == sector
         && world.tiling.owner_of(n) == p
         && has_active_economy(world, p, world.tiling.eco_sector_of(n))
@@ -814,14 +816,23 @@ fn carriers_to_spare(world: &World, eco: u16) -> i32 {
     })
 }
 
-/// Wishes for all the gardeners missing from `target` at once, as far as carriers are spare, and
-/// orders their shovels. The wish waits until shovels and carriers are there.
-fn ensure_gardeners_and_tools(world: &mut World, p: u8, eco: u16, target: i32) {
+/// The player's gardeners on the walking sector `sector`. Only those can work for its sector AI;
+/// the ones on other landmasses cannot walk there.
+fn gardeners_on_sector(world: &World, p: u8, sector: u16) -> i32 {
+    crate::settler_lists::iter(world, p, GARDENER)
+        .filter_map(|id| world.entities.by_index(id as u32))
+        .filter(|e| super::sector::sector_at(world, e.x(), e.y()) == sector)
+        .count() as i32
+}
+
+/// Wishes for all the gardeners missing from `target` on `sector` at once, as far as carriers are
+/// spare, and orders their shovels. The wish waits until shovels and carriers are there.
+fn ensure_gardeners_and_tools(world: &mut World, p: u8, eco: u16, sector: u16, target: i32) {
     if eco == 0 || world.economy.owner(eco) != p {
         return;
     }
     let Some(spec_idx) = crate::eco::SPECIALISTS.iter().position(|&k| k == GARDENER) else { return };
-    let existing = crate::eco::number_of_settlers(world, p, GARDENER);
+    let existing = gardeners_on_sector(world, p, sector);
     // Gardeners still to be made; those already wished for are still waiting for their shovels.
     let wanted = (target - existing).min(carriers_to_spare(world, eco));
     let Some(e) = world.economy.get(eco) else { return };
@@ -1535,7 +1546,7 @@ pub fn gardeners(world: &mut World, p: u8, s: u8, now: u32) -> u32 {
         if !targets.is_empty() {
             // Never more gardeners than the soldiers can guard two to one.
             let target_gardeners = desired_gardeners(targets.len()).min(available_escort(world, p, s) / 2);
-            ensure_gardeners_and_tools(world, p, anchor_eco, target_gardeners);
+            ensure_gardeners_and_tools(world, p, anchor_eco, sector, target_gardeners);
         }
         review_targets = targets;
     }
@@ -1956,6 +1967,35 @@ mod tests {
         assert_eq!(target(&w), 12, "still new");
         gardeners(&mut w, 1, 0, 100 + TARGET_GRACE);
         assert_eq!(target(&w), 40);
+    }
+
+    /// The gardeners cannot clear a node which something stands on, so it keeps no group there.
+    #[test]
+    fn an_occupied_dark_node_does_not_hold_a_group() {
+        let mut w = run_on_dark_map(2);
+        let size = w.grid.size() as i32;
+        let (left, other) = ((12 * size + 12) as usize, (12 * size + 40) as usize);
+        w.layers.flags[other] |= 4;
+        crate::animals::cells::dark_land_changed(&mut w, 40, 12);
+        w.layers.map_object[left] = 1;
+        gardeners(&mut w, 1, 0, 100 + TARGET_GRACE);
+        assert_eq!(load_gardener_extra(&w, 1, 0)[EXTRA_GROUPS], 40);
+    }
+
+    /// A gardener on another landmass cannot be used, so it does not replace a new one.
+    #[test]
+    fn only_gardeners_on_the_sector_reduce_the_recruiting() {
+        let mut w = test_world(true);
+        setup_normal_ai(&mut w, 1, 10, 10);
+        let size = w.grid.size() as i32;
+        let mut elsewhere = w.tiling.tiles[1].clone();
+        elsewhere.sector = 2;
+        w.tiling.tiles.push(elsewhere);
+        w.tiling.normal[(40 * size + 40) as usize] = 2;
+        alloc_settler_for_ai(&mut w, 1, 10, 11, GARDENER, 7);
+        alloc_settler_for_ai(&mut w, 1, 40, 40, GARDENER, 7);
+        ensure_gardeners_and_tools(&mut w, 1, 1, 1, 3);
+        assert!(w.ai.orders.iter().any(|o| o.kind == 5039 && o.lparam == 2));
     }
 
     #[test]

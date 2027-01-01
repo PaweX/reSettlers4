@@ -35,7 +35,7 @@ const LIST_BEAT: u16 = 174;
 const LIST_WORK: u16 = 175;
 const LIST_FORCE_WALK: u16 = 176;
 /// Node flag 0x20: reserved as somebody's target.
-const RESERVED: u8 = 0x20;
+pub(crate) const RESERVED: u8 = 0x20;
 const RESOURCE_GATHERING: u8 = 13;
 /// Task 31: look for the next target.
 const NEXT_TARGET: u8 = 31;
