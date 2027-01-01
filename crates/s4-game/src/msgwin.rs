@@ -184,7 +184,13 @@ pub fn chat_events(ev: &[UiEvent], gpu: &mut Gpu, sim: &crate::sim::SimHandle, c
             continue;
         }
         let Some(text) = chat_done(gpu) else { continue };
-        let line = match console.line(&text, !sim.names.is_empty()) {
+        let before = console.cheats;
+        let result = console.line(&text, !sim.names.is_empty());
+        // Mirror the original switch only. Legacy Lua and victory keep their own path.
+        if sim.names.is_empty() && before != console.cheats {
+            sim.developer_request(crate::developer_console::server::Request::legacy(console.cheats));
+        }
+        let line = match result {
             Line::Chat => text.as_str(),
             Line::Drop => continue,
             Line::Message(m) => {
@@ -284,7 +290,10 @@ pub fn script_messages(gpu: &Gpu, shared: &crate::tutorial::Shared, msgs: &mut M
                 snd.extend(msgs.player_lost(p, local, line));
             }
             Request::PlaySound(id) => snd.push(id),
-            Request::DebugText(line) => snd.extend(msgs.add_console(line, 0)),
+            Request::DebugText(line) => {
+                crate::developer_console::output::lua(&line);
+                snd.extend(msgs.add_console(line, 0));
+            }
             _ => {}
         }
     }

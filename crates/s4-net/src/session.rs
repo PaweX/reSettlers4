@@ -54,6 +54,8 @@ pub struct Session {
     sock: Link,
     session: u32,
     pub local: u8,
+    /// The original lobby host. A loaded game may have a host other than player one.
+    pub host_player: u8,
     /// Other players' addresses.
     peers: HashMap<u8, SocketAddr>,
     /// The host: `Go` (1019), answered again to a client that repeats its `Inited`.
@@ -89,7 +91,7 @@ impl Session {
         let ids: Vec<u8> = roster.iter().map(|r| r.0).collect();
         let mut lock = Lockstep::new(local, &ids, crate::commands::dt_for_delay(settings.delay_ms), settings.hash_interval, settings.load_tick);
         lock.ai_level = settings.ai_level;
-        Ok(Session { sock, session, local, peers: addrs, start: Some(go), roster, settings, lock, last_send: None, dumps: HashMap::new(), open_desyncs: Vec::new(), dumps_out: Vec::new(), last_hash_send: Instant::now(), buf: vec![0; 65536], relay_lost: false, offline: false })
+        Ok(Session { sock, session, local, host_player: local, peers: addrs, start: Some(go), roster, settings, lock, last_send: None, dumps: HashMap::new(), open_desyncs: Vec::new(), dumps_out: Vec::new(), last_hash_send: Instant::now(), buf: vec![0; 65536], relay_lost: false, offline: false })
     }
 
     /// The game session of a client whose lobby started: `players` is the host's 1017 roster
@@ -112,7 +114,7 @@ impl Session {
         }
         let mut lock = Lockstep::new(local, &ids, crate::commands::dt_for_delay(settings.delay_ms), settings.hash_interval, settings.load_tick);
         lock.ai_level = settings.ai_level;
-        Ok(Session { sock, session, local, peers, start: None, roster, settings, lock, last_send: None, dumps: HashMap::new(), open_desyncs: Vec::new(), dumps_out: Vec::new(), last_hash_send: Instant::now(), buf: vec![0; 65536], relay_lost: false, offline: false })
+        Ok(Session { sock, session, local, host_player: host_id, peers, start: None, roster, settings, lock, last_send: None, dumps: HashMap::new(), open_desyncs: Vec::new(), dumps_out: Vec::new(), last_hash_send: Instant::now(), buf: vec![0; 65536], relay_lost: false, offline: false })
     }
 
     /// Host a game for `players` players (the host is player 1) without the lobby screen: wait

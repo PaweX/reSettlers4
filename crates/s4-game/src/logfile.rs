@@ -70,7 +70,7 @@ pub fn init(gui: bool) {
     });
     let file_layer = opened.map(|f| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)));
     // INFO and up, as `fmt::init` had it (the GPU libraries trace a lot below that).
-    let _ = tracing_subscriber::registry().with(stderr).with(file_layer).with(tracing_subscriber::filter::LevelFilter::INFO).try_init();
+    let _ = tracing_subscriber::registry().with(stderr).with(file_layer).with(crate::developer_console::output::Diagnostics).with(tracing_subscriber::filter::LevelFilter::INFO).try_init();
     tracing::info!("s4rs {} ({}), log {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH, file().map_or("none".into(), |p| p.display().to_string()));
     std::panic::set_hook(Box::new(move |info| {
         let bt = std::backtrace::Backtrace::force_capture();

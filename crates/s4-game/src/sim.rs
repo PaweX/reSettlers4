@@ -28,6 +28,7 @@ use s4_sim::{NoScript, World};
 use s4_viewer::population::{self, Population};
 
 use crate::commands::{CommandQueue, Stamped};
+use crate::developer_console::server;
 use crate::fog::{FogFrame, GameFog};
 use crate::script::ScriptRunner;
 
@@ -116,6 +117,7 @@ pub enum Clock {
 }
 
 enum Ctl {
+    Developer(server::Request),
     Command(Stamped),
     /// Write a savegame (single player): file, name, the client's state; the result is answered.
     Save(std::path::PathBuf, String, crate::save::ClientState, Vec<u8>, Sender<anyhow::Result<crate::save::Header>>),
@@ -140,6 +142,7 @@ enum Ctl {
 pub type TickEvents = (u32, Vec<SimEvent>);
 
 pub struct SimHandle {
+    pub(crate) developer: server::Client,
     tx: Sender<Ctl>,
     events: Receiver<TickEvents>,
     pub latest: Arc<ArcSwap<Snapshot>>,
@@ -402,6 +405,7 @@ impl SimHandle {
     /// Build the world (on the new thread) and start ticking.
     pub fn spawn(setup: SimSetup, clock: Clock) -> anyhow::Result<SimHandle> {
         let (tx, rx) = channel::<Ctl>();
+        let (developer, mut authority) = server::channel();
         let (ready_tx, ready_rx) = channel::<anyhow::Result<(Arc<ArcSwap<Snapshot>>, u8, Vec<(u8, String)>)>>();
         let (chat_tx, chat_rx) = channel::<(u8, u32, String)>();
         let (left_tx, left_rx) = channel::<NetNotice>();
@@ -490,15 +494,24 @@ impl SimHandle {
                 Ticker::Net(s) => s.roster.clone(),
                 Ticker::Local(_) => Vec::new(),
             };
+            authority.start(local, match &ticker {
+                Ticker::Net(session) => Some(session),
+                Ticker::Local(_) => None,
+            });
+            authority.publish(&world, speed);
             let _ = ready_tx.send(Ok((latest.clone(), local, names)));
-            run(&mut world, script.as_mut(), &mut ticker, &mut extras, rx, ev_tx, latest, clock, chat_tx, left_tx);
+            run(&mut world, script.as_mut(), &mut ticker, &mut extras, rx, ev_tx, latest, clock, chat_tx, left_tx, authority);
             if let Ticker::Net(s) = &mut ticker {
                 s.leave();
             }
         })?;
         let (latest, local, names) = ready_rx.recv()??;
         let loaded = client_rx.try_recv().ok().flatten();
-        Ok(SimHandle { tx, events: ev_rx, latest, join: Some(join), outcome, tutorial, local, loaded, chats: chat_rx, left: left_rx, names, monitor })
+        Ok(SimHandle { developer, tx, events: ev_rx, latest, join: Some(join), outcome, tutorial, local, loaded, chats: chat_rx, left: left_rx, names, monitor })
+    }
+
+    pub(crate) fn developer_request(&self, request: server::Request) -> bool {
+        self.tx.send(Ctl::Developer(request)).is_ok()
     }
 
     /// Queue a command (it runs at its stamped tick).
@@ -613,7 +626,7 @@ enum Side {
 /// [`NET_TIMEOUT`]).
 pub mod stats;
 
-fn step(world: &mut World, script: Option<&mut ScriptRunner>, ticker: &mut Ticker, block: bool, left: &Sender<NetNotice>) -> Option<(TickEvents, Vec<Side>)> {
+fn step(world: &mut World, script: Option<&mut ScriptRunner>, ticker: &mut Ticker, block: bool, left: &Sender<NetNotice>, authority: Option<&mut server::Server>) -> Option<(TickEvents, Vec<Side>)> {
     let next = world.tick.wrapping_add(1);
     let monitored = stats::on();
     let waited = Instant::now();
@@ -645,6 +658,12 @@ fn step(world: &mut World, script: Option<&mut ScriptRunner>, ticker: &mut Ticke
             }
         }
     };
+    // Execute only from the completed turn, before the world tick and its state hash.
+    let mut cmds = cmds;
+    let mut authority = authority;
+    if let (Ticker::Net(session), Some(console)) = (&*ticker, authority.as_deref_mut()) {
+        console.turn(world, next, &session.lock, &mut cmds);
+    }
     // Network saves and chat lines: taken out of the tick's commands, handled after it.
     let (saves, cmds): (Vec<_>, Vec<_>) = cmds.into_iter().partition(|c| matches!(c.command, s4_sim::Command::Other { kind: NET_SAVE | NET_CHAT, .. }));
     let saves = saves
@@ -664,7 +683,12 @@ fn step(world: &mut World, script: Option<&mut ScriptRunner>, ticker: &mut Ticke
     if let Ticker::Net(s) = ticker
         && s.lock.hash_due(world.tick)
     {
-        let (hash, parts) = s4_net::world_hashes(world);
+        let (mut hash, mut parts) = s4_net::world_hashes(world);
+        if let Some(console) = authority {
+            let session_hash = console.checksum();
+            parts.push(("console".into(), session_hash));
+            hash ^= session_hash.rotate_left(17);
+        }
         s.send_hash(world.tick, hash, parts);
         let ev = s.pump();
         log_net(&ev, left);
@@ -680,9 +704,10 @@ fn net_resume(ticker: &Ticker) -> Option<crate::save::NetResume> {
     use crate::save::SavedMessage;
     let (turns, upto, pending) = s.lock.own_pending();
     Some(crate::save::NetResume {
-        turns: turns.iter().map(|(t, c)| (*t, c.iter().map(SavedMessage::of).collect())).collect(),
+        // A resumed match must vote again. Do not replay old consent or pending writes.
+        turns: turns.iter().map(|(t, c)| (*t, c.iter().filter(|m| !server::is_console(&m.command)).map(SavedMessage::of).collect())).collect(),
         upto,
-        pending: pending.into_iter().map(|c| SavedMessage::of(&s4_sim::PlayerCommand::new(s.local, c))).collect(),
+        pending: pending.into_iter().filter(|c| !server::is_console(c)).map(|c| SavedMessage::of(&s4_sim::PlayerCommand::new(s.local, c))).collect(),
         names: s.roster.clone(),
     })
 }
@@ -749,6 +774,7 @@ fn run(
     clock: Clock,
     chats: Sender<(u8, u32, String)>,
     left: Sender<NetNotice>,
+    mut authority: server::Server,
 ) {
     let manual = matches!(clock, Clock::Manual);
     let mut speed = match clock {
@@ -778,6 +804,13 @@ fn run(
         };
         match msg {
             Some(Ctl::Quit) => return,
+            Some(Ctl::Developer(request)) => match ticker {
+                Ticker::Net(session) => session.lock.issue(request.encode()),
+                Ticker::Local(_) => {
+                    authority.local(world, request);
+                    authority.publish(world, speed);
+                }
+            },
             Some(Ctl::Save(path, name, client, thumb, reply)) => {
                 let r = match ticker {
                     Ticker::Local(q) => crate::save::write(
@@ -813,6 +846,7 @@ fn run(
             },
             Some(Ctl::Speed(s)) => {
                 speed = s;
+                authority.publish(world, speed);
                 next = Instant::now();
                 // The renderer reads "paused" from the published snapshot's tick length; without
                 // a tick nothing would publish it, and P could pause but never unpause.
@@ -835,8 +869,10 @@ fn run(
             Some(Ctl::Step(n, done)) => {
                 for _ in 0..n {
                     let t = s4_viewer::perf::span("sim: tick");
-                    let Some((ev, saves)) = step(world, script.as_deref_mut(), ticker, true, &left) else { break };
+                    let Some((ev, saves)) = step(world, script.as_deref_mut(), ticker, true, &left, Some(&mut authority)) else { break };
                     drop(t);
+                    speed = authority.speed_change.take().unwrap_or(speed);
+                    authority.publish(world, speed);
                     for side in saves {
                         match side {
                             Side::Save(name) => net_save(world, script.as_deref(), &extras.map, extras.local, &name, net_resume(ticker)),
@@ -866,6 +902,7 @@ fn run(
             Some(Ctl::Console(code)) => {
                 if let Some(s) = script.as_deref_mut() {
                     s.console(&code, world);
+                    authority.publish(world, speed);
                 }
             }
             Some(Ctl::RevealMap) => {
@@ -903,11 +940,16 @@ fn run(
             }
             None => {}
         }
+        if let Some(level) = authority.speed_change.take() {
+            speed = level;
+            next = Instant::now();
+            authority.publish(world, speed);
+        }
         if !manual
             && let Some(ms) = tick_ms(speed)
             && Instant::now() >= next
         {
-            let Some((ev, saves)) = step(world, script.as_deref_mut(), ticker, false, &left) else {
+            let Some((ev, saves)) = step(world, script.as_deref_mut(), ticker, false, &left, Some(&mut authority)) else {
                 // Waiting for another player's turn: try again shortly.
                 next = Instant::now() + Duration::from_millis(2);
                 continue;
@@ -922,6 +964,9 @@ fn run(
             }
             let _ = events.send(ev);
             extras.tick(world);
+            speed = authority.speed_change.take().unwrap_or(speed);
+            authority.publish(world, speed);
+            let ms = tick_ms(speed).unwrap_or(ms);
             latest.store(Arc::new(snapshot(world, ms, extras)));
             next += Duration::from_millis(ms);
             // After a stall, do not try to catch up more than one tick at a time.
@@ -944,7 +989,7 @@ pub fn run_headless(setup: &SimSetup, log: &[Stamped], ticks: u32) -> anyhow::Re
     let mut hashes = Vec::with_capacity(ticks as usize);
     let (left, _) = channel::<NetNotice>();
     for _ in 0..ticks {
-        let _ = step(&mut world, script.as_mut(), &mut ticker, true, &left);
+        let _ = step(&mut world, script.as_mut(), &mut ticker, true, &left, None);
         hashes.push(world.state_hash());
     }
     Ok(hashes)

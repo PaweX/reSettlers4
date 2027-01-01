@@ -9,8 +9,8 @@ use s4_sim::NetMessage;
 /// The protocol version is its last byte, so builds of different versions never meet: 2 since a
 /// command may carry up to 1000 entity ids (the selection cap, 2026-10-23); 3 since the turn
 /// packets carry the departed players and the settings the AI level (2026-10-24); 4 since dumps
-/// come in parts (2026-10-24).
-pub const MAGIC: [u8; 4] = *b"S4N4";
+/// come in parts (2026-10-24); 5 adds developer console turns and session checksums.
+pub const MAGIC: [u8; 4] = *b"S4N5";
 /// The largest datagram we build: under the usual 1500-byte MTU so nothing is fragmented; the
 /// sender splits its turns across datagrams.
 pub const MAX_DATAGRAM: usize = 1200;

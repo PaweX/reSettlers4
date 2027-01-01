@@ -41,6 +41,7 @@ mod camera;
 mod clipboard;
 mod commands;
 mod console;
+mod developer_console;
 mod econ_view;
 mod queues_view;
 mod cursor;
@@ -2773,7 +2774,7 @@ impl Game {
             if down && !repeat {
                 // [ours] Alt (Option) + 1..6: 1x / 2x / 3x / 4x / 5x / 10x speed, i.e. levels
                 // 1 / 3 / 4 / 5 / 6 / 11 (71 / 35 / 23 / 17 / 14 / 7 ms a tick).
-                let level = [1, 3, 4, 5, 6, 11].get(g as usize - 1).copied();
+                let level = developer_console::SPEEDS.get(g as usize - 1).map(|&(_, level)| level);
                 let speed_key = self.alt && !self.pointer.ctrl && !self.pointer.shift && !self.network;
                 if let Some(level) = level.filter(|_| speed_key) {
                     self.speed = level;
@@ -2882,12 +2883,12 @@ impl Game {
                     self.build.enter(kind, gpu, &self.sim);
                 }
             }
-            KeyCode::Equal => {
+            KeyCode::Equal if !self.network => {
                 // '=' stops at level 8, and does not slow down from Alt+6's level above it.
                 self.speed = (self.speed + 1).min(8).max(self.speed);
                 self.sim.set_speed(self.speed);
             }
-            KeyCode::Minus => {
+            KeyCode::Minus if !self.network => {
                 self.speed = self.speed.saturating_sub(1).max(1);
                 self.sim.set_speed(self.speed);
             }
@@ -3379,7 +3380,10 @@ impl App {
         // The game state's construction shows the hourglass (`CStateGame` 0x513190: shape 4).
         self.set_cursor(cursor::shape::WAIT);
         let Some(gpu) = &mut self.gpu else { return };
-        match Game::start(map, &self.args, self.settings.speed, gpu, net) {
+        // Multiplayer starts at 1x regardless of local speed preferences.
+        let network = net.is_some() || self.args.host.is_some() || self.args.join.is_some();
+        let speed = if network { 1 } else { self.settings.speed };
+        match Game::start(map, &self.args, speed, gpu, net) {
             Ok(mut g) => {
                 // A loaded save brings its own logos (`CUserLogoChunk` 0x4c4790); they stay the
                 // session's `Logo\Current`.
@@ -3721,7 +3725,15 @@ impl ApplicationHandler for App {
                     let world = |x: i32, y: i32| game.map_or([0.0; 2], |g| g.scene.node_world(x.max(0) as usize, y.max(0) as usize));
                     let selection = game.map(|g| g.pointer.selection.ids.clone()).unwrap_or_default();
                     let feed = monitor::Feed { snapshot: snap.as_deref(), local: game.map_or(0, |g| g.sim.local), selection: &selection, sim: game.map(|g| &g.sim.monitor), world: game.map(|_| &world as monitor::NodeWorld) };
-                    monitor::Monitor::of(gpu, Some(&w)).frame(Some(&w), None, size, w.scale_factor() as f32, &feed);
+                    let monitor = monitor::Monitor::of(gpu, Some(&w));
+                    monitor.console.sync(game);
+                    monitor.frame(Some(&w), None, size, w.scale_factor() as f32, &feed);
+                    if let Some(game) = self.game.as_mut() {
+                        let action = monitor.console.take_action(game);
+                        if let Some(action) = action {
+                            action.execute(game, gpu);
+                        }
+                    }
                 }
                 let shape = match &mut self.game {
                     Some(g) => {

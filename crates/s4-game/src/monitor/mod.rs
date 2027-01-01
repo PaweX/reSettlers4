@@ -2,7 +2,7 @@
 //! the process, the frames, the simulation and its systems — with graphs over the last minutes.
 //!
 //! Three states, [`Mode`]: hidden (the start of every game: nothing drawn, nothing sampled — the
-//! system sampler thread stops, `s4_viewer::perf` is off, no egui pass runs), open (the window)
+//! system sampler thread stops, `s4_viewer::perf` is off, only the cheat HUD may run), open (the window)
 //! and minimized (only a small button at the top right, which opens it again; the data goes on).
 //! F3 (no key of the release: `HandleF6_F7_Esc` 0x489440 takes F6 / F7 / Esc, `EventManagement`
 //! 0x5172f0 F8 / F9 / F11 and the cursor, number and edit keys, `IngameKeybindings` 0x4890b0
@@ -68,6 +68,7 @@ enum Tab {
     Units,
     Ai,
     Queues,
+    Console,
 }
 
 /// A building type's name (`BUILDING_…` without the prefix).
@@ -157,6 +158,7 @@ pub struct Monitor {
     tab: Tab,
     sampler: Option<system::Sampler>,
     data: Data,
+    pub(crate) console: crate::developer_console::Console,
     /// Whose economy the Economy tab shows (0: the local player's, once known), whose AI the AI
     /// tab shows.
     economy_player: u8,
@@ -183,7 +185,7 @@ impl Monitor {
         let input = window.map(|w| egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, w, Some(w.scale_factor() as f32), None, None));
         let renderer = egui_wgpu::Renderer::new(&gpu.device, gpu.format(), None, 1, false);
         name_this_thread("main");
-        Monitor { ctx, input, renderer, painted: None, open: false, tab: Tab::System, sampler: None, data: Data::new(), economy_player: 0, ai_player: 2, paths: paths_tab::PathOptions { selected: true, all_of: 0 }, path_lines: Vec::new(), link: None, unpainted: 0, minimized: false, buttons: [None; 2], players: (1..=8).collect() }
+        Monitor { ctx, input, renderer, painted: None, open: false, tab: Tab::System, sampler: None, data: Data::new(), console: Default::default(), economy_player: 0, ai_player: 2, paths: paths_tab::PathOptions { selected: true, all_of: 0 }, path_lines: Vec::new(), link: None, unpainted: 0, minimized: false, buttons: [None; 2], players: (1..=8).collect() }
     }
 
     /// The monitor of `gpu`, made on first use.
@@ -226,6 +228,11 @@ impl Monitor {
             return;
         }
         self.open = open;
+        if !open {
+            self.console.blur(&self.ctx);
+        } else if self.tab == Tab::Console {
+            self.console.focus();
+        }
         if open {
             self.sampler = Some(system::Sampler::start());
             perf::take();
@@ -257,12 +264,44 @@ impl Monitor {
             }
             return true;
         }
-        // Hidden: nothing of the monitor's is on the screen, every event is the game's.
-        if !self.open {
+        if let WindowEvent::KeyboardInput { event: k, .. } = event
+            && k.physical_key == PhysicalKey::Code(winit::keyboard::KeyCode::Backquote)
+            && self.input.as_ref().is_none_or(|st| st.egui_input().modifiers.is_none())
+        {
+            if k.state == ElementState::Pressed && !k.repeat {
+                let hide = self.open && !self.minimized && self.tab == Tab::Console;
+                self.tab = Tab::Console;
+                self.minimized = false;
+                self.set_open(!hide);
+                if !hide {
+                    self.console.focus();
+                }
+            }
+            return true;
+        }
+        if !self.open && !self.console.voting() {
+            if matches!(event, WindowEvent::ModifiersChanged(_)) && let Some(st) = &mut self.input {
+                let _ = st.on_window_event(window, event);
+            }
             return false;
         }
         let Some(st) = &mut self.input else { return false };
+        // egui-winit has its OS clipboard feature disabled in this workspace.
+        #[cfg(windows)]
+        if self.open && self.tab == Tab::Console && !self.minimized
+            && let WindowEvent::KeyboardInput { event: k, .. } = event
+            && k.physical_key == PhysicalKey::Code(winit::keyboard::KeyCode::KeyV)
+            && k.state == ElementState::Pressed && st.egui_input().modifiers.ctrl
+        {
+            st.set_clipboard_text(crate::clipboard::get_text(1024).unwrap_or_default());
+        }
         let r = st.on_window_event(window, event);
+        // Key releases still reach the game so a held camera key cannot get stuck.
+        if self.open && !self.minimized && self.tab == Tab::Console
+            && let WindowEvent::KeyboardInput { event: key, .. } = event
+        {
+            return key.state == ElementState::Pressed;
+        }
         // Keys go to the game unless a text field of the monitor has the focus.
         match event {
             WindowEvent::KeyboardInput { .. } => r.consumed && self.ctx.wants_keyboard_input(),
@@ -326,10 +365,11 @@ impl Monitor {
                 self.place_paths(feed.world);
             }
         } else {
-            // Hidden: no egui pass, nothing drawn.
             self.path_lines.clear();
-            self.painted = None;
-            return;
+            if !self.console.hud_visible() {
+                self.painted = None;
+                return;
+            }
         }
         let mut raw = match (raw, &mut self.input, window) {
             (Some(r), _, _) => r,
@@ -341,7 +381,16 @@ impl Monitor {
             vp.native_pixels_per_point = Some(ppp);
         }
         let ctx = self.ctx.clone();
+        self.console.prepare(&mut raw, self.open && !self.minimized && self.tab == Tab::Console);
         let out = ctx.run(raw, |ctx| self.ui(ctx));
+        for command in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::clipboard::set_text(text);
+                if let Some(state) = &mut self.input {
+                    state.set_clipboard_text(text.clone());
+                }
+            }
+        }
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         // A frame that was not drawn (no target) keeps its texture changes for the next.
         let mut textures = self.painted.take().map(|p| p.textures).unwrap_or_default();
@@ -380,6 +429,14 @@ impl Monitor {
     }
 
     fn ui(&mut self, ctx: &egui::Context) {
+        self.console.hud(ctx);
+        if !self.open {
+            return;
+        }
+        if self.tab == Tab::Console && !self.minimized && self.console.close_requested() {
+            self.set_open(false);
+            return;
+        }
         if self.minimized {
             egui::Area::new(egui::Id::new("monitor button")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-6.0, 6.0)).show(ctx, |ui| {
                 // Big enough to find at 1920 x 1080.
@@ -414,8 +471,16 @@ impl Monitor {
                     ui.selectable_value(&mut self.tab, Tab::Units, "Units");
                     ui.selectable_value(&mut self.tab, Tab::Ai, "AI");
                     ui.selectable_value(&mut self.tab, Tab::Queues, "Queues");
+                    if ui.selectable_value(&mut self.tab, Tab::Console, "Console").clicked() {
+                        self.console.focus();
+                    }
                 });
                 ui.separator();
+                // Only the console output scrolls. Its editor stays pinned to the bottom.
+                if self.tab == Tab::Console {
+                    self.console.ui(ui);
+                    return;
+                }
                 // Both ways: a row wider than the window (a long thread name in a legend) scrolls
                 // instead of widening the window by a fraction of a pixel (a steady-test flake).
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| match self.tab {
@@ -426,9 +491,11 @@ impl Monitor {
                     Tab::Units => self.units_tab(ui),
                     Tab::Ai => self.ai_tab(ui),
                     Tab::Queues => self.queues_tab(ui),
+                    Tab::Console => unreachable!("separate scrolling region"),
                 });
             });
         if minimize {
+            self.console.blur(ctx);
             self.minimized = true;
         }
         if !open {
@@ -915,6 +982,7 @@ mod steady_tests {
                     Tab::Units => !v.settlers.is_empty(),
                     Tab::Ai => v.ai.is_some() && v.eco.is_some(),
                     Tab::Queues => v.queues.as_ref().is_some_and(|q| q.player == 2),
+                    Tab::Console => true,
                 };
                 assert!(!(shown && !has), "{tab:?}: the view went away at frame {k}");
                 shown |= has;
@@ -947,9 +1015,10 @@ mod steady_tests {
 /// What other modules' tests (main.rs `qa_pass3`) drive: the tab shown, the buttons, the paths.
 #[cfg(test)]
 impl Monitor {
-    /// Show tab `k` of System, Simulation, Economy, Paths, Units, AI, Queues.
+    /// Show tab `k` of System, Simulation, Economy, Paths, Units, AI, Queues, Console.
     pub fn qa_tab(&mut self, k: usize) {
-        self.tab = [Tab::System, Tab::Simulation, Tab::Economy, Tab::Paths, Tab::Units, Tab::Ai, Tab::Queues][k % 7];
+        let tabs = [Tab::System, Tab::Simulation, Tab::Economy, Tab::Paths, Tab::Units, Tab::Ai, Tab::Queues, Tab::Console];
+        self.tab = tabs[k % tabs.len()];
     }
 
     /// The "minimize" button and the small button where the last frame put them.
