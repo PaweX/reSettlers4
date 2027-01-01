@@ -214,7 +214,7 @@ S4_DIR="/path/to/thesettlers4" ./S4RS
   `set4.online:7720` by default. You can host your own, see [Develop](#develop).
 - **Checking the copied data:** `S4RS --verify` checks every copied file. `S4RS --reimport` copies
   the data again.
-- **Optional effects:** F5 toggles cloud shadows. F3 opens the monitor overlay.
+- **Optional effects:** F5 toggles cloud shadows. F4 opens the monitor overlay.
 
 ## Asset Studio
 

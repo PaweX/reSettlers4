@@ -3506,7 +3506,7 @@ impl ApplicationHandler for App {
             return;
         }
         let Some(gpu) = &mut self.gpu else { return };
-        // The monitor (F3, its button and window) first: what it takes the game does not get.
+        // The monitor (F4, its button and window) first: what it takes the game does not get.
         if let Some(w) = self.window.clone()
             && !matches!(event, WindowEvent::RedrawRequested)
             && monitor::Monitor::of(gpu, Some(&w)).on_window_event(&w, &event)
@@ -5693,7 +5693,7 @@ mod tests {
     /// QA pass 3 (2026-10-24) over the day's additions, headless at 1920×1080, captures into
     /// `out/qa3/` for a person to look at:
     /// * the monitor over a busy game (Choices, 4 computers, 8000 ticks): hidden, every tab,
-    ///   paths of a selection and of a player, minimized, F3 back to hidden;
+    ///   paths of a selection and of a player, minimized, F4 back to hidden;
     /// * Shift / Alt + click among swordsmen of three ranks and bowmen;
     /// * a 300-swordsman selection sent by a right click, and its formation;
     /// * the wind on a forest at two zooms (frames a few ticks apart);
@@ -5793,7 +5793,7 @@ mod tests {
                 }
                 monitor_shot(&mut g, &mut gpu, &walkers, &format!("1b_monitor_{k}_{name}"));
             }
-            // The minimize button, then F3.
+            // The minimize button, then F4.
             if let Some(r) = Monitor::of(&mut gpu, None).qa_buttons()[0] {
                 for pressed in [true, false] {
                     let mut raw = egui::RawInput::default();
@@ -5809,7 +5809,7 @@ mod tests {
             monitor_shot(&mut g, &mut gpu, &walkers, "1c_monitor_minimized");
             Monitor::of(&mut gpu, None).toggle();
             frames(&mut g, &mut gpu, 3, &walkers, &mut last_tick);
-            eprintln!("QA3: after F3: {:?}", Monitor::of(&mut gpu, None).mode());
+            eprintln!("QA3: after F4: {:?}", Monitor::of(&mut gpu, None).mode());
             monitor_shot(&mut g, &mut gpu, &walkers, "1d_monitor_f3_hidden");
         }
 

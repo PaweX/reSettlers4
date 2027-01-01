@@ -144,15 +144,21 @@ impl Console {
             return;
         }
         let policy = self.context.session.as_ref().unwrap().policy;
+        let (corner, offset) = if policy.enabled {
+            // Leave room for the minimized monitor button.
+            (egui::Align2::RIGHT_TOP, egui::vec2(-48.0, 8.0))
+        } else {
+            (egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
+        };
         egui::Area::new(Id::new("cheats status"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
+            .anchor(corner, offset)
             .movable(false)
             .interactable(policy.voting())
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     if policy.enabled {
-                        ui.monospace("sv_cheats TRUE");
+                        ui.label(RichText::new("CHEATS ON").monospace().color(Color32::YELLOW));
                     } else {
                         let seconds = policy
                             .deadline

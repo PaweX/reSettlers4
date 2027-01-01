@@ -4,7 +4,7 @@
 //! Three states, [`Mode`]: hidden (the start of every game: nothing drawn, nothing sampled — the
 //! system sampler thread stops, `s4_viewer::perf` is off, only the cheat HUD may run), open (the window)
 //! and minimized (only a small button at the top right, which opens it again; the data goes on).
-//! F3 (no key of the release: `HandleF6_F7_Esc` 0x489440 takes F6 / F7 / Esc, `EventManagement`
+//! F4 (no key of the release: `HandleF6_F7_Esc` 0x489440 takes F6 / F7 / Esc, `EventManagement`
 //! 0x5172f0 F8 / F9 / F11 and the cursor, number and edit keys, `IngameKeybindings` 0x4890b0
 //! typed characters) opens it when hidden and hides it otherwise; the window's "minimize"
 //! button minimizes it.
@@ -48,7 +48,7 @@ pub const SECONDS: usize = 600;
 const SPAN_LINES: usize = 5;
 
 /// The toggle key.
-pub const KEY: winit::keyboard::KeyCode = winit::keyboard::KeyCode::F3;
+pub const KEY: winit::keyboard::KeyCode = winit::keyboard::KeyCode::F4;
 
 /// What is on the screen.
 #[cfg(test)]
@@ -206,7 +206,7 @@ impl Monitor {
         }
     }
 
-    /// F3: hidden → open; open or minimized → hidden.
+    /// F4: hidden → open; open or minimized → hidden.
     pub fn toggle(&mut self) {
         let open = !self.open;
         self.set_open(open);
@@ -251,13 +251,14 @@ impl Monitor {
         }
     }
 
-    /// A window event: F3 toggles; what egui wants (over its window or the button) is taken.
+    /// A window event: F4 toggles; what egui wants (over its window or the button) is taken.
     /// Returns whether the game should not see it.
     pub fn on_window_event(&mut self, window: &Window, event: &winit::event::WindowEvent) -> bool {
         use winit::event::{ElementState, WindowEvent};
         use winit::keyboard::PhysicalKey;
         if let WindowEvent::KeyboardInput { event: k, .. } = event
             && k.physical_key == PhysicalKey::Code(KEY)
+            && self.input.as_ref().is_none_or(|st| st.egui_input().modifiers.is_none())
         {
             if k.state == ElementState::Pressed && !k.repeat {
                 self.toggle();
@@ -442,7 +443,7 @@ impl Monitor {
                 // Big enough to find at 1920 x 1080.
                 let b = ui.add(egui::Button::new(RichText::new("📊 Monitor").size(16.0).strong()).min_size(egui::vec2(110.0, 30.0)).wrap_mode(egui::TextWrapMode::Extend));
                 self.buttons[1] = Some(b.rect);
-                if b.on_hover_text("Open the monitor (F3 hides it)").clicked() {
+                if b.on_hover_text("Open the monitor (F4 hides it)").clicked() {
                     self.minimized = false;
                 }
             });
@@ -460,7 +461,7 @@ impl Monitor {
                 ui.horizontal_wrapped(|ui| {
                     let b = ui.button("minimize");
                     self.buttons[0] = Some(b.rect);
-                    if b.on_hover_text("Down to a small button (F3 hides the monitor)").clicked() {
+                    if b.on_hover_text("Down to a small button (F4 hides the monitor)").clicked() {
                         minimize = true;
                     }
                     ui.separator();
@@ -1038,9 +1039,9 @@ impl Monitor {
 mod mode_tests {
     use super::*;
 
-    /// The monitor's states: hidden (the start: nothing drawn) → F3 → open → its "minimize"
-    /// button → minimized (the small button only) → a click on it → open → F3 → hidden; and
-    /// minimized → F3 → hidden. A game's start hides it.
+    /// The monitor's states: hidden (the start: nothing drawn) → F4 → open → its "minimize"
+    /// button → minimized (the small button only) → a click on it → open → F4 → hidden; and
+    /// minimized → F4 → hidden. A game's start hides it.
     #[test]
     fn hidden_open_minimized() {
         let (w, h) = (1280u32, 1024u32);
@@ -1062,7 +1063,7 @@ mod mode_tests {
         let m = Monitor::of(&mut gpu, None);
         assert_eq!(m.mode(), Mode::Hidden);
         assert!(m.painted.is_none(), "hidden: nothing drawn");
-        m.toggle(); // F3
+        m.toggle(); // F4
         assert_eq!(m.mode(), Mode::Open);
         frame(&mut gpu);
         frame(&mut gpu);
@@ -1081,9 +1082,9 @@ mod mode_tests {
         }
         click(&mut gpu, r);
         assert_eq!(Monitor::of(&mut gpu, None).mode(), Mode::Open);
-        Monitor::of(&mut gpu, None).toggle(); // F3
+        Monitor::of(&mut gpu, None).toggle(); // F4
         assert_eq!(Monitor::of(&mut gpu, None).mode(), Mode::Hidden);
-        // Minimized → F3 → hidden.
+        // Minimized → F4 → hidden.
         let m = Monitor::of(&mut gpu, None);
         m.toggle();
         m.minimized = true;
